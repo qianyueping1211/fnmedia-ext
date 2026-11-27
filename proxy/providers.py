@@ -499,7 +499,7 @@ def _is_heavy_search_source(s: dict) -> bool:
 
 
 async def _search_cms(keyword: str, sources,
-                            soft_timeout: float | None = None) -> list[OnlineTitle]:
+                            soft_timeout: float | None = None, *, on_progress=None) -> list[OnlineTitle]:
     """纯普通 CMS 源：不限并发扇出（保留上游软超时），最大化搜索速度。
 
     与含 T4/真机源时的 Semaphore(8) 交错调度分开，避免几个慢 CMS 源占满槽位拖死其它源。
@@ -544,6 +544,8 @@ async def _search_cms(keyword: str, sources,
                                 collected.append(r)
                         except Exception:
                             pass
+                    if done and on_progress is not None:
+                        on_progress([item for rows in collected for item in rows])
                     # 过了最小等待且结果已够多：提前收手，取消在途慢源
                     total = sum(len(x) for x in collected)
                     if loop.time() >= early_gate and total >= early_min_results:
@@ -565,7 +567,7 @@ async def _search_cms(keyword: str, sources,
 
 async def search_all(keyword: str, sources=None,
                      soft_timeout: float | None = None,
-                     *, budget: float | None = None) -> list[OnlineTitle]:
+                     *, budget: float | None = None, on_progress=None) -> list[OnlineTitle]:
     """搜索扇出：纯普通 CMS 不限并发；含远程 T4/真机私有源时限并发交错调度。"""
     import asyncio
     from itertools import zip_longest
@@ -573,8 +575,9 @@ async def search_all(keyword: str, sources=None,
     enabled = [s for s in sources if s.get("enabled")]
     # 纯普通 CMS（无 T4、无加固/爬虫/drpy/小雅等需要真机保护的源）：不限并发扇出。
     if enabled and not any(_is_heavy_search_source(s) for s in enabled):
+        options={'on_progress':on_progress} if on_progress is not None else {}
         return await _search_cms(
-            keyword, sources, soft_timeout if budget is None else budget)
+            keyword, sources, soft_timeout if budget is None else budget, **options)
     # Imported T4 sources must not wait behind every built-in CMS slow request.
     remote = [s for s in enabled if s.get("kind") == "t4"]
     legacy = [s for s in enabled if s.get("kind") != "t4"]

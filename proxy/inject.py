@@ -6,6 +6,9 @@ import base64 as _b64
 
 import providers
 import t4
+import episodeart
+import titlemeta
+from displaytext import plain
 from store import (make_guid, media_guid, video_guid,
                    season_guid, episode_guid, ep_media_guid, ep_video_guid)
 
@@ -17,6 +20,16 @@ def _poster(url: str) -> str:
         tok = _b64.urlsafe_b64encode(url.encode()).decode().rstrip("=")
         return f"/online/{tok}.jpg"
     return url
+
+
+def poster_layout(poster, *, horizontal=False):
+    """Preferred card canvas, used by the native UI to select equal-scale cover.
+
+    These are layout dimensions, not measured source-image metadata. They avoid
+    fetching/re-encoding the poster just to discover its size.
+    """
+    width,height = ((1600,900) if horizontal else (400,600)) if poster else (0,0)
+    return {"poster_width":width,"poster_height":height}
 
 
 def _poster_badged(url: str, pan_label: str = "",
@@ -71,7 +84,7 @@ def is_tv(b: dict) -> bool:
     if "综艺" in typ and _ep_count(b) <= 1:
         return False
     if any(w in typ for w in _TV_TYPE_WORDS):
-        if b.get("locator", {}).get("kind") == "t4" and not b.get("lines"):
+        if t4.coordinate_mode(b) and not b.get("lines"):
             return True
         return _ep_count(b) > 0
     return _ep_count(b) > 1
@@ -124,11 +137,22 @@ def brief_of(t: providers.OnlineTitle) -> dict:
 
 
 def _f(b: dict, k, d=""):
+    chart = b.get("chart") or {}
+    if chart and k in ("poster", "title", "year", "score"):
+        # Read the current local chart snapshot, including after a chart refresh.
+        # No network request or extra metadata cache is involved.
+        from charts import chart_cache
+        current = chart_cache.get_guid(b.get("guid", "")) or {}
+        field = {"poster": "cover", "score": "rating"}.get(k, k)
+        for source in (current, chart):
+            value = source.get(field)
+            if value is not None and value != "":
+                return str(value) if k == "score" else value
     return b.get(k, d) or d
 
 
 def _ep_count(b: dict) -> int:
-    if b.get("locator", {}).get("kind") == "t4":
+    if t4.coordinate_mode(b):
         import store as _st
         if _st.store.get_title_by_guid(b["guid"]) is b:
             return _st.store.episode_count(b["guid"])
@@ -136,11 +160,14 @@ def _ep_count(b: dict) -> int:
         for line, eps in b.get("lines", {}).items():
             keys.update(key for key, ep in t4.playlist_entries(eps, line))
         return len(keys)
-    return sum(len(e) for e in b.get("lines", {}).values())
+    keys = set()
+    for line, eps in b.get("lines", {}).items():
+        keys.update(key for key, ep in t4.playlist_entries(eps, line))
+    return len(keys)
 
 
 def _season_count(b: dict) -> int:
-    if b.get("locator", {}).get("kind") == "t4":
+    if t4.coordinate_mode(b):
         import store as _st
         return len(_st.store.seasons(b["guid"])) or 1
     return 1
@@ -186,6 +213,7 @@ def search_item(b: dict) -> dict:
     area = _f(b, "area")
     typ = fnos_type(b)
     nep = _ep_count(b)
+    poster = _poster_for_brief(b)
     return {
         "guid": guid,
         # TV/盒子端列表模型要求 video_guid/path/runtime，缺失会整库“加载失败”
@@ -193,7 +221,7 @@ def search_item(b: dict) -> dict:
         "path": "",
         "runtime": 0,
         "lan": "zh-CN",
-        "imdb_id": "",
+        "imdb_id": b.get("imdb_id", ""),
         "trim_id": "",
         "tv_title": "",
         "parent_guid": "",
@@ -202,9 +230,10 @@ def search_item(b: dict) -> dict:
         "title": ONLINE_TAG + title + (f" ·{remarks}" if remarks else ""),
         "type": typ,
         "genres": [],
-        "poster": _poster_for_brief(b),
-        "poster_width": 0,
-        "poster_height": 0,
+        "poster": poster,
+        "posters": poster,
+        "backdrops": titlemeta.picture(guid,'movie' if typ=='Movie' else 'tv',title,year,poster),
+        **poster_layout(_f(b, "poster") or b.get("cover")),
         "is_favorite": 0,
         "watched": 0,
         "watched_ts": 0,
@@ -216,10 +245,10 @@ def search_item(b: dict) -> dict:
         "air_date": year,
         "number_of_seasons": _season_count(b) if typ == "TV" else 0,
         "number_of_episodes": nep,
-        "local_number_of_seasons": 0,
-        "local_number_of_episodes": 0,
+        "local_number_of_seasons": _season_count(b) if typ == "TV" and nep else 0,
+        "local_number_of_episodes": nep if typ == "TV" else 0,
         "status": "在线",
-        "overview": _f(b, "overview")[:500],
+        "overview": plain(_f(b, "overview"))[:500],
         "ancestor_guid": "",
         "ancestor_name": b.get("locator", {}).get("source_name") or
         (f"🌐在线·{year}·{area}" if area else "🌐在线资源"),
@@ -243,7 +272,7 @@ def detail_item(b: dict) -> dict:
     ov = overview + (f"\n\n主演：{actor}" if actor else "") + (f"\n导演：{director}" if director else "")
     return {
         "guid": guid,
-        "imdb_id": "",
+        "imdb_id": b.get("imdb_id", ""),
         "trim_id": "",
         "tv_title": "",
         "parent_title": "",
@@ -252,15 +281,14 @@ def detail_item(b: dict) -> dict:
         "original_title": "",
         "backdrops": _poster(_f(b, "poster")),
         "posters": _poster(_f(b, "poster")),
-        "poster_width": 0,
-        "poster_height": 0,
+        **poster_layout(_f(b, "poster") or b.get("cover")),
         "vote_average": _f(b, "score", "0") or "0",
         "genres": [],
         "content_ratings": "",
         "release_date": year,
         "runtime": 0,
         "production_countries": [_f(b, "area")] if _f(b, "area") else [],
-        "overview": ov,
+        "overview": plain(ov),
         "is_favorite": 0,
         "is_watched": 0,
         "watched_ts": 0,
@@ -268,8 +296,8 @@ def detail_item(b: dict) -> dict:
         "season_number": 0,
         "number_of_seasons": _season_count(b) if typ == "TV" else 0,
         "number_of_episodes": nep,
-        "local_number_of_episodes": 0,
-        "local_number_of_seasons": 0,
+        "local_number_of_episodes": nep if typ == "TV" else 0,
+        "local_number_of_seasons": _season_count(b) if typ == "TV" and nep else 0,
         # TV 也允许点播放键（play/info 会智能续播到该播的那集）
         "can_play": 1,
         "type": typ,
@@ -301,6 +329,9 @@ def _base_item(**kw):
         "single_child_guid": "", "file_name": "", "overview": "", "genres": [],
     }
     d.update(kw)
+    d["overview"] = plain(d.get("overview"))
+    if not d.get("poster_width") or not d.get("poster_height"):
+        d.update(poster_layout(d.get("poster") or d.get("posters")))
     return d
 
 
@@ -308,12 +339,13 @@ def _series_metadata(b: dict) -> dict:
     detail = detail_item(b)
     result = {key: detail[key] for key in (
         "posters", "backdrops", "overview", "vote_average", "release_date",
-        "air_date", "production_countries", "genres", "number_of_seasons")}
+        "air_date", "production_countries", "genres", "number_of_seasons",
+        "poster_width", "poster_height")}
     result["poster"] = detail["posters"]
     return result
 
 
-def episode_item(ep: dict, b: dict | None = None) -> dict:
+def episode_item(ep: dict, b: dict | None = None, *, artwork_lookup=False) -> dict:
     if b is None:
         import store as _st
         b = _st.store.get_title_by_guid(ep["online_guid"]) or {}
@@ -328,22 +360,66 @@ def episode_item(ep: dict, b: dict | None = None) -> dict:
         media_guid=ep_media_guid(eg), video_guid=ep_video_guid(eg),
         audio_guid="", subtitle_guid="")
     # 仅 T4 真实剧集附加系列 metadata（含 posters/backdrops/简介）；普通 CMS 集卡保持精简
-    if b and b.get("locator", {}).get("kind") == "t4":
+    if b and t4.coordinate_mode(b):
         data.update(_series_metadata(b))
+    coords=episodeart.coordinates(ep)
+    if coords:
+        data['season_number'],data['episode_number']=coords
+    fallback=_f(b,"poster")
+    still=episodeart.get(_f(b,"title"),_f(b,"year"),*coords,schedule=False) if coords else ''
+    if artwork_lookup or still:
+        artwork=still or fallback
+        if artwork_lookup and coords:
+            artwork=episodeart.picture(eg,_f(b,"title"),_f(b,"year"),*coords,artwork,original=True)
+        data.update(poster=_poster(artwork),posters=_poster(artwork),backdrops=_poster(artwork),
+            **(poster_layout(still,horizontal=True) if still else {"poster_width":0,"poster_height":0}))
     return data
 
 
+def season_resume(season: dict):
+    """Choose this season's most recent local playback, otherwise its first episode."""
+    from store import store
+    from history import history
+    episodes = [store.get_episode(eg) for eg in season.get("episode_guids", [])]
+    episodes = [ep for ep in episodes if ep is not None]
+    if not episodes:
+        return None, 0
+    recorded = [(ep, history.get(ep["ep_guid"])) for ep in episodes]
+    recorded = [(ep, rec) for ep, rec in recorded if rec]
+    if recorded:
+        ep, rec = max(recorded, key=lambda pair: pair[1].get("updated_at", 0))
+        return ep, int(rec.get("position_ts", rec.get("ts", 0)) or 0)
+    return min(episodes, key=lambda ep: (ep.get("episode_number", ep.get("index", 0)+1), ep.get("index", 0))), 0
+
+
+def season_play_info(season: dict):
+    ep, ts = season_resume(season)
+    if ep is None:
+        return None
+    info = episode_play_info(ep)
+    info["ts"] = ts
+    return info
+
+
 def season_item(b: dict, season: dict) -> dict:
-    # 普通扁平 CMS 片的“季”是合成包装：集数由客户端从 episode/list 自行统计，这里报 0
-    # 以保持原 CMS 负载形状（避免某些端把包装季当真实季而隐藏集列表）。仅 T4 这类带
-    # 真实季元数据的 locator 才在季卡上给出实际集数。
-    is_t4 = b.get("locator", {}).get("kind") == "t4"
+    # CMS 保留合成季 number_of_episodes=0 的兼容约定；原生卡片通过
+    # local_number_of_episodes 显示实际列表数量，不创建虚构的多季元数据。
+    is_t4 = t4.coordinate_mode(b)
     data = _base_item(
         guid=season["guid"], type="Season", title=season_title(season["season"]),
         parent_guid=b["guid"], parent_title=_f(b, "title"), tv_title=_f(b, "title"),
         season_number=season["season"], episode_number=0,
         number_of_episodes=len(season["episode_guids"]) if is_t4 else 0, can_play=None)
     data.update(_series_metadata(b))
+    data.update(local_number_of_episodes=len(season["episode_guids"]),
+                local_number_of_seasons=_season_count(b))
+    ep, ts = season_resume(season)
+    data.update(can_play=1 if ep else 0, play_item_guid=ep["ep_guid"] if ep else "",
+                play_error="" if ep else "本季暂无可播放集", ts=ts)
+    if ep:
+        data.update(media_guid=ep_media_guid(ep["ep_guid"]),
+                    video_guid=ep_video_guid(ep["ep_guid"]),
+                    play_episode_number=ep.get("episode_number", ep.get("index",0)+1))
     return data
 
 
@@ -358,7 +434,7 @@ def season_title(number: int) -> str:
     return f"第 {number} 季" if number else "特别内容"
 
 
-def episode_list(b: dict, season: int | None = None) -> list[dict]:
+def episode_list(b: dict, season: int | None = None, *, artwork_lookup=False) -> list[dict]:
     """伪造 GET /episode/list/:seasonGuid -> 每一集。"""
     import store as _st
     guid = b["guid"]
@@ -366,14 +442,13 @@ def episode_list(b: dict, season: int | None = None) -> list[dict]:
     # 必须与 store._direct_eps 的过滤完全一致（direct 或可按需解析的 resolve 页），
     # 否则 episode/list 的第 i 张卡与 store 用同一 episode_guid(guid,"",i) 建立的
     # 集索引错位：点第 k 集播另一集，甚至 404。
-    if b.get("locator", {}).get("kind") == "t4":
+    if t4.coordinate_mode(b):
         eps = [_st.store.get_episode(eg) for eg in _st.store.tv_episode_guids(guid)]
         eps = [e for e in eps if season is None or e["season"] == season]
     else:
-        eps = [e for e in b["lines"].get(line, [])
-               if e.get("direct") or e.get("resolve")]
+        eps = [_st.store.get_episode(eg) for eg in _st.store.tv_episode_guids(guid)]
     out = []
-    is_t4 = b.get("locator", {}).get("kind") == "t4"
+    is_t4 = t4.coordinate_mode(b)
     season_count = _season_count(b)
     # 普通 CMS 剧集卡保持精简负载（不附 posters/backdrops/系列简介），与原 CMS 形状一致；
     # 仅 T4 真实剧集附加系列 metadata（季元数据需要）。
@@ -392,6 +467,10 @@ def episode_list(b: dict, season: int | None = None) -> list[dict]:
             audio_guid="", subtitle_guid=""))
         if metadata is not None:
             out[-1].update(metadata)
+        coords=episodeart.coordinates(e)
+        if artwork_lookup and coords:
+            picture=episodeart.picture(eg,_f(b,"title"),_f(b,"year"),*coords,_poster(_f(b,"poster")),thumbnail=True)
+            out[-1].update(poster=picture,posters=picture,backdrops=picture,poster_width=0,poster_height=0)
     return out
 
 
@@ -515,21 +594,28 @@ def history_item(brief: dict, rec: dict, ep: dict | None = None) -> dict:
         tv_title = parent_title = ""
         season_number = episode_number = 0
         display = title
+    coords=episodeart.coordinates(ep) if ep else None
+    if coords:season_number,episode_number=coords
     ts = int(rec.get("ts", 0) or 0)
     dur = int(rec.get("duration", 0) or 0)
     # 已看完（进度≥95%）则从0开始，不占继续观看
     if dur and ts >= dur * 0.95:
         ts = 0
+    fallback = _f(brief, "poster")
+    still = episodeart.get(_f(brief, "title"), year, *coords, schedule=False) if coords else ""
+    artwork = still or fallback
     return {
         "guid": item_guid,
-        "lan": "zh-CN", "imdb_id": "",
+        "lan": "zh-CN", "imdb_id": brief.get("imdb_id", ""),
         "tv_title": tv_title,
         "parent_guid": season_guid(brief["guid"], season_number) if is_ep else "",
         "parent_title": parent_title,
         "title": display,
         "type": typ,
-        "poster": _poster(_f(brief, "poster")),
-        "poster_width": 0, "poster_height": 0,
+        "poster": _poster(artwork),
+        # Let the intrinsic image fit: horizontal stills fill naturally, while
+        # a failed lookup/image request can keep the whole portrait fallback.
+        "poster_width":0,"poster_height":0,
         "runtime": int(dur / 60) if dur else 0,
         "is_favorite": 0, "watched": 0, "watched_ts": 0,
         "vote_average": _f(brief, "score", "0") or "0",
@@ -557,6 +643,7 @@ def history_item(brief: dict, rec: dict, ep: dict | None = None) -> dict:
         # TV(Flutter) 列表模型要求 path，缺失会让整页“加载失败”（继续观看也是列表）
         "path": "",
         "_online": True,
+        "_artwork_coords": coords,
         "_updated_at": rec.get("updated_at", 0),
         "_year": year,
     }

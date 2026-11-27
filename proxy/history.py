@@ -145,6 +145,13 @@ class History:
                 "duration": duration or int(prev.get("duration", 0)),
                 "updated_at": time.time(),
             }
+            rec["position_ts"] = max(0, ts)
+            for key in ("online_guid","title","year",
+                        "season_number","episode_number"):
+                if key in body and body[key] is not None:
+                    rec[key]=body[key]
+                elif key in prev:
+                    rec[key]=prev[key]
             # 只有上报进度回退（重新播放）才允许变小：以更大 ts 为准，除非显式重置
             if ts < int(prev.get("ts", 0)) and body.get("reset"):
                 rec["ts"] = ts

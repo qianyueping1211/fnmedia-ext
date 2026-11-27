@@ -35,7 +35,7 @@ _UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like
 CHART_CATEGORIES = [
     ("movie", "🎬热门电影", "Movie"),
     ("tv", "📺热门剧集", "TV"),
-    ("anime", "🌸动漫新番", "Mix"),
+    ("anime", "🌸热门动漫", "Mix"),
     ("variety", "🎤热门综艺", "Mix"),
 ]
 
@@ -298,6 +298,8 @@ async def collect_charts() -> dict[str, Any]:
     }
 
 
+
+
 class ChartCache:
     def __init__(self):
         self._lock = threading.RLock()
@@ -386,7 +388,7 @@ class ChartCache:
         tmp.replace(STATE)
 
     async def refresh(self, force: bool = False) -> dict[str, Any]:
-        if self._refreshing and not force and self._task and not self._task.done():
+        if self._refreshing and self._task and not self._task.done():
             return await self._task
         loop = asyncio.get_running_loop()
         self._refreshing = True

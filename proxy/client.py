@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import re
+from displaytext import plain
 
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -87,6 +88,20 @@ def parse_user_agent(ua: str | None) -> Client:
 
 # --------------------------------------------------------------- 出口规整
 
+_overview_provider = None
+
+
+def set_overview_provider(provider):
+    global _overview_provider
+    _overview_provider = provider
+
+
+def _description(row):
+    if not isinstance(row,dict) or 'overview' not in row:return row
+    preferred = _overview_provider(row) if _overview_provider else ''
+    value = plain(preferred or row.get('overview'))
+    return dict(row,overview=value) if value != row.get('overview') else row
+
 # TV(Flutter) 列表模型真实接受的本地库卡片字段集合（白名单）。
 # 多余字段（如 can_play/genres/poster_width/poster_height 等）或取值形态不符，
 # 都可能导致整页 fromJson 失败。任何来源的列表卡片（榜单/海量/独立库/加固专区/搜索）
@@ -133,6 +148,7 @@ def normalize_card(row: dict, client: Client) -> dict:
     """
     if not isinstance(row, dict):
         return row
+    row = _description(row)
     if not client.strict_card:
         return row
     out = {k: row[k] for k in TV_CARD_KEEP if k in row}
@@ -157,8 +173,8 @@ def normalize_card(row: dict, client: Client) -> dict:
 
 
 def normalize_cards(rows, client: Client):
-    """批量规整列表卡片；非严格端零拷贝原样返回。"""
-    if not rows or not client.strict_card:
+    """批量规整列表卡片，所有端统一简介显示。"""
+    if not rows:
         return rows
     return [normalize_card(r, client) for r in rows]
 
@@ -174,22 +190,24 @@ def normalize_detail(obj, client: Client):
     才能进入播放页，故这里【绝不裁剪字段】，只把 TV 严格端会解析失败的形态归一：
       * 年份/日期/空值 -> 合法 yyyy-MM-dd 或空串，状态与列表枚举一致。
       * 递归处理内嵌的 item / Episode / Season 对象与列表。
-    手机/iOS/Web 原样返回。返回新对象，不修改入参。
+    所有端清理简介；手机/iOS/Web 的其它字段原样返回。不修改入参。
     """
-    if not client.strict_card or not isinstance(obj, dict):
+    if not isinstance(obj, dict):
         return obj
 
     def _norm(o):
         if isinstance(o, dict):
+            original = o
+            o = _description(o)
             x = {}
             for k, v in o.items():
-                if k in _DATE_KEYS:
+                if client.strict_card and k in _DATE_KEYS:
                     x[k] = _strict_date(v)
-                elif k == "status":
+                elif client.strict_card and k == "status":
                     x[k] = "1"
                 else:
                     x[k] = _norm(v)
-            return x
+            return original if not client.strict_card and x == original else x
         if isinstance(o, list):
             return [_norm(v) for v in o]
         return o
