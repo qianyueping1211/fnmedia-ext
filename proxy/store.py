@@ -82,6 +82,7 @@ def is_online_guid(guid: str) -> bool:
 class Store:
     def __init__(self):
         self._lock = threading.RLock()
+        self._persist_lock = threading.Lock()
         self._titles: dict[str, dict] = {}
         self._orig: dict[str, str] = {}
         self._play: dict[str, dict] = {}
@@ -150,6 +151,17 @@ class Store:
         return [e for e in brief.get("lines", {}).get(line, [])
                 if e.get("direct") or e.get("resolve") or e.get("t4")]
 
+    def _regular_rows(self, brief):
+        rows = {}
+        singles = all(len(self._direct_eps(brief, ln)) <= 1 for ln in brief.get("lines", {}))
+        for ln in brief.get("lines", {}):
+            for key, ep in t4.playlist_entries(self._direct_eps(brief, ln), ln):
+                if singles and key.startswith("label:"):
+                    key = "label:feature"
+                rows.setdefault(key, {})[ln] = ep
+        return [per for key, per in sorted(rows.items(), key=lambda item: (
+            t4.episode_season(item[0]), t4.episode_number(item[0]), item[0]))]
+
     def _t4_rows(self, brief: dict) -> list[dict]:
         rows = {}
         default = self.best_line(brief["guid"])
@@ -169,7 +181,7 @@ class Store:
 
     def episode_guid_at(self, og: str, index: int) -> str:
         brief = self.get_title_by_guid(og) or {}
-        if brief.get("locator", {}).get("kind") == "t4":
+        if t4.coordinate_mode(brief):
             guids = self._t4_episode_guids.get(og, [])
             if not 0 <= index < len(guids):
                 return ""
@@ -199,7 +211,7 @@ class Store:
                 "season_guid": season_guid(g, season), "title": brief["title"],
                 "default_line": default, "lines": list(per), "_per": {
                     ln: dict(e, ep_title=e["title"]) for ln, e in per.items()},
-                "ep_title": row["title"], "line": default, "t4": True,
+                "ep_title": row["title"], "line": default, "t4": brief.get("locator", {}).get("kind") == "t4",
                 "episode_key": row["key"],
             }
             for line in [""] + list(per):
@@ -227,7 +239,7 @@ class Store:
             # 标题（电影=整段；剧集默认线路第一集）
             self._media_index[media_guid(g)] = "t:" + json.dumps({"og": g, "line": ""})
             self._media_index[video_guid(g)] = "t:" + json.dumps({"og": g, "line": ""})
-            if brief.get("locator", {}).get("kind") == "t4":
+            if t4.coordinate_mode(brief):
                 self._index_t4(g, brief)
                 continue
             default = self.best_line(g)
@@ -235,14 +247,15 @@ class Store:
                 continue
             line_names = list(brief.get("lines", {}).keys())
             # 以默认线路的集数为基准建立集身份，聚合各线路
-            base = self._direct_eps(brief, default)
-            for i, base_e in enumerate(base):
+            base = self._regular_rows(brief)
+            for i, row in enumerate(base):
+                default = next(iter(row))
+                base_e = row[default]
                 eg = episode_guid(g, "", i)
                 per_line = {}
                 for ln in line_names:
-                    eps = self._direct_eps(brief, ln)
-                    if i < len(eps):
-                        e = eps[i]
+                    if ln in row:
+                        e = row[ln]
                         per_line[ln] = {"url": e["url"],
                                         "headers": e.get("headers", {}),
                                         "ep_title": e.get("title", ""),
@@ -280,6 +293,28 @@ class Store:
                     "online_guid": g, "season": ep["season"], "episode_guids": [],
                 })["episode_guids"].append(eg)
 
+    def refresh_title_index(self, guid):
+        """Reindex one title without reparsing every stored playlist."""
+        with self._lock:
+            brief = self._titles.get(guid)
+            if brief is None: return
+            old = {eg: ep for eg, ep in self._ep_index.items() if ep['online_guid'] == guid}
+            for eg, ep in old.items():
+                self._ep_index.pop(eg, None)
+                for line in [''] + list(ep.get('_per', {})):
+                    self._media_index.pop(ep_media_guid(eg, line), None)
+                    self._media_index.pop(ep_video_guid(eg, line), None)
+            self._season_index = {sg: v for sg, v in self._season_index.items() if v['online_guid'] != guid}
+            self._t4_episode_guids.pop(guid, None)
+            self._t4_seasons.pop(guid, None)
+            scratch = Store.__new__(Store)
+            scratch._lock = threading.RLock()
+            scratch._titles = {guid: brief}
+            scratch._rebuild_index()
+            for name in ('_ep_index', '_media_index', '_season_index', '_t4_episode_guids', '_t4_seasons'):
+                getattr(self, name).update(getattr(scratch, name))
+            self._dirty = True
+
     def resolve_media_guid(self, mg: str) -> Optional[dict]:
         """media/video guid -> 可播放目标（含 url/line/index）。"""
         self._ensure_index()
@@ -313,7 +348,7 @@ class Store:
         one = ep["_per"][ln]
         return {
             "ep_guid": ep_g, "online_guid": ep["online_guid"], "line": ln,
-            "index": ep["index"], "url": one["url"], "headers": one["headers"],
+            "index": ep["index"], "url": one["url"], "headers": one.get("headers", {}),
             "ep_title": one["ep_title"] or ep["ep_title"], "title": ep["title"],
             "resolve": one.get("resolve", False),
             "redirect": one.get("redirect", False),
@@ -322,7 +357,7 @@ class Store:
             "t4": bool(one.get("t4")),
             "episode_key": one.get("episode_key", ""),
             "total": self.episode_count(ep["online_guid"]) if ep.get("t4") else
-            len(self._direct_eps(self._titles[ep["online_guid"]], ep["default_line"])),
+            len(self._regular_rows(self._titles[ep["online_guid"]])),
             "season_guid": ep["season_guid"], "season": ep.get("season", 1),
             "episode_number": ep.get("episode_number", ep["index"] + 1), "kind": "episode",
         }
@@ -342,16 +377,16 @@ class Store:
         line = self.best_line(og)
         if not line:
             return []
-        if self._titles[og].get("locator", {}).get("kind") == "t4":
+        if t4.coordinate_mode(self._titles[og]):
             guids = list(self._t4_episode_guids.get(og, []))
             regular = [eg for eg in guids if self._ep_index[eg]["season"] > 0]
             return regular if regular_only and regular else guids
-        n = len(self._direct_eps(self._titles[og], line))
+        n = len(self._regular_rows(self._titles[og]))
         return [episode_guid(og, "", i) for i in range(n)]
 
     def seasons(self, og: str) -> list[dict]:
         brief = self.get_title_by_guid(og) or {}
-        if brief.get("locator", {}).get("kind") != "t4":
+        if not t4.coordinate_mode(brief):
             return [{"guid": season_guid(og), "season": 1,
                      "episode_guids": self.tv_episode_guids(og)}]
         rows = [dict(self._season_index[sg], guid=sg)
@@ -364,7 +399,7 @@ class Store:
         if meta is not None:
             return dict(meta)
         for g, brief in self._titles.items():
-            if brief.get("locator", {}).get("kind") != "t4" and season_guid(g) == sg:
+            if not t4.coordinate_mode(brief) and season_guid(g) == sg:
                 return {"online_guid": g, "season": 1,
                         "episode_guids": self.tv_episode_guids(g)}
         return None
@@ -381,37 +416,22 @@ class Store:
         brief = self._titles.get(og)
         if not brief:
             return []
-        if brief.get("locator", {}).get("kind") == "t4":
+        if t4.coordinate_mode(brief):
             eg = target.get("ep_guid") or self.episode_guid_at(
                 og, int(target.get("index") or 0))
             return [dict(self._ep_resolve(eg, line), m3u8=False)
                     for line in self.episode_lines(eg)]
         idx = int(target.get("index", 0) or 0)
-        default = self.best_line(og)
-        out, seen_url = [], set()
-        ordered = ([default] if default else []) + \
-                  [ln for ln in brief.get("lines", {}) if ln != default]
-        for ln in ordered:
-            # 旧 xiaoya provider 的目录 vod_id 只是占位，唯一真实入口是
-            # builtin-xiaoya 虚拟手动线；历史快照也不得进入菜单/竞速。
+        out = []
+        for ln in brief.get("lines", {}):
+            # 上游：旧 xiaoya 目录占位线不得进入菜单/竞速。
             if str(ln).startswith("xiaoya::"):
                 continue
-            eps = self._direct_eps(brief, ln)
-            if idx >= len(eps):
-                continue
-            url = eps[idx]["url"]
-            if url in seen_url:
-                continue
-            seen_url.add(url)
-            out.append({"line": ln, "url": url,
-                        "m3u8": bool(re.search(r"\.m3u8(\?|$)", url, re.I)),
-                        "redirect": bool(eps[idx].get("redirect")),
-                        "resolve": bool(eps[idx].get("resolve")),
-                        "xsrc": bool(eps[idx].get("xsrc") or eps[idx].get("dduo")),
-                        "play_from": eps[idx].get("play_from", ""),
-                        "online_guid": og, "index": idx,
-                        "headers": eps[idx].get("headers", {})})
+            resolved = self.resolve_episode(og, ln, idx)
+            if resolved:
+                out.append(resolved)
         return out
+
 
     def title_lines(self, og: str) -> list[str]:
         """该标题有直链的线路名（按直链集数降序）。"""
@@ -466,7 +486,14 @@ class Store:
                 o_items = [(k, v) for k, v in o_items if k in keep]
         return dict(g_items), dict(o_items)
 
-    def _flush_now(self) -> bool:
+    def _flush_now(self, force: bool = False) -> bool:
+        with self._persist_lock:
+            if force:
+                with self._lock:
+                    self._dirty = True
+            return self._flush_snapshot()
+
+    def _flush_snapshot(self) -> bool:
         """实际落盘：锁内取裁剪快照，锁外序列化+原子替换（写盘不阻塞搜索/读）。"""
         if not self._dirty:
             return False
@@ -648,9 +675,11 @@ class Store:
         brief = self.get_title_by_guid(guid)
         if not brief:
             return 0
-        if brief.get("locator", {}).get("kind") == "t4" and not line:
+        if t4.coordinate_mode(brief) and not line:
             self._ensure_index()
             return len(self._t4_episode_guids.get(guid, []))
+        if not line:
+            return len(self._regular_rows(brief))
         ln = line if line in brief.get("lines", {}) else self.best_line(guid)
         if not ln:
             return 0
@@ -698,7 +727,7 @@ class Store:
         brief = self.get_title_by_guid(guid)
         if not brief:
             return None
-        if brief.get("locator", {}).get("kind") == "t4":
+        if t4.coordinate_mode(brief):
             eg = self.episode_guid_at(guid, int(ep_index or 0))
             return self._ep_resolve(eg, line) if eg else None
         lines = brief.get("lines", {})
@@ -725,11 +754,16 @@ class Store:
                         break
         if name is None:
             return None
-        eps = self._playable(lines[name])
-        if not eps:
+        rows = self._regular_rows(brief)
+        ep_index = int(ep_index or 0)
+        if not 0 <= ep_index < len(rows):
             return None
-        ep_index = max(0, min(int(ep_index or 0), len(eps) - 1))
-        ep = eps[ep_index]
+        row = rows[ep_index]
+        if line and line not in row:
+            return None
+        name = line if line in row else next(iter(row))
+        ep = row[name]
+        eps = rows
         return {"url": ep["url"], "headers": ep.get("headers", {}),
                 "line": name, "index": ep_index, "total": len(eps),
                 "resolve": bool(ep.get("resolve")),
@@ -740,7 +774,7 @@ class Store:
                 # 补 m3u8 标记：_episode_candidates 复用本结果，缺标记会让 .m3u8 直链
                 # 在探测时被当成非 HLS 走 Range 分支、拿到清单文本误判死线（秒播退化根因）。
                 "m3u8": bool(re.search(r"\.m3u8(\?|$)", ep.get("url", ""), re.I)),
-                "ep_title": ep["title"], "title": brief.get("title", "")}
+                "ep_title": ep["title"], "episode_key": ep.get("episode_key", ""), "title": brief.get("title", "")}
 
     def first_playable(self, guid: str) -> Optional[dict]:
         brief = self.get_title_by_guid(guid)
@@ -779,3 +813,4 @@ class Store:
 
 
 store = Store()
+
