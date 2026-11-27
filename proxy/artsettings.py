@@ -20,6 +20,24 @@ def read():
         return {k:str(data.get(k) or '') for k in ('proxy','token','api_key')}
 
 
+def effective():
+    """实际使用的凭据：本卡片未填写时沿用上游「关于」页 tmdb_api_key 与资源站代理。"""
+    data=read()
+    if data['token'] or data['api_key']:return data
+    try:
+        import config
+        c=config.config.get()
+        if c.get('tmdb_enabled',True):
+            key=str(c.get('tmdb_api_key') or '').strip()
+            if re.fullmatch(r'[a-fA-F0-9]{32}',key):data=dict(data,api_key=key)
+        if data['api_key'] and not data['proxy']:
+            proxy=str(c.get('source_proxy') or '').strip()
+            if proxy.startswith(('http://','https://')):data=dict(data,proxy=proxy)
+    except Exception:
+        pass
+    return data
+
+
 def mask(value):
     edge=len(value)//5
     return value[:edge]+"*"*(len(value)-2*edge)+value[-edge:] if edge else "*"*len(value)
@@ -29,7 +47,8 @@ def public(data=None):
     data=read() if data is None else data
     return {'proxy':data['proxy'],'token':mask(data['token']),
             'api_key':mask(data['api_key']),
-            'configured':bool(data['token'] or data['api_key'])}
+            'configured':bool(data['token'] or data['api_key']),
+            'shared_key':not (data['token'] or data['api_key']) and bool(effective()['api_key'])}
 
 
 def merged(patch):

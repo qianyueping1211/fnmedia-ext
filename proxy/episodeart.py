@@ -97,7 +97,7 @@ async def fetch_image(url):
 
 def start():
     global _CLIENT
-    settings=artsettings.read()
+    settings=artsettings.effective()
     if not (settings['token'] or settings['api_key']):return
     if _CLIENT is None:
         _CLIENT=_ArtworkHTTP(settings['token'],api_key=settings['api_key'],proxy=settings['proxy'])
