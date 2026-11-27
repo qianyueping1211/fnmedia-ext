@@ -1,0 +1,124 @@
+# fnmedia-ext 自定义分支说明（qianyueping1211）
+
+本目录只属于自定义分支，不进安装包（`custom/build_local_fpk.py` 打包时排除）。
+功能代码按上游原有目录结构放在 `proxy/` 与 `tests/` 中，迁移历史与设计说明见
+`custom/docs/1.0.30-功能修改与迁移说明.md`。
+
+## 1. 分支模型
+
+| 分支 / 引用 | 含义 |
+|---|---|
+| `upstream/*`、上游 tag `vX.Y.Z` | yujian0815/fnmedia-ext 原版，只读，不在上面提交 |
+| `custom/v1.0.0` | 1.0.30 本地包的功能，按 v1.0.0 公开源码整理成的 4 个提交（历史参考，不再维护） |
+| `custom/v1.4.1-beta.1` | 同一批功能迁移到上游 v1.4.1-beta.1 后的版本 |
+| `custom/main` | 指向「当前在用」的自定义分支，打包和下一次迁移都从这里出发 |
+
+每次上游发版都新建一个 `custom/<上游tag>`，旧分支保留，出问题可随时回到上一版。
+
+自定义提交保持「少而按层次分组」，便于以后 rebase 时定位冲突：
+
+1. `custom: 新增独立功能模块与测试` — 只新增文件，几乎不会冲突；
+2. `custom: 接入既有模块` — providers / store / inject / history / charts / client / t4 的小改动；
+3. `custom: app 路由与管理页接入` — `app.py`、`admin_ui.py`，冲突主要集中在这里；
+4. `custom: 适配既有测试`；
+5. `custom: 适配上游 vX` — 每次迁移时为兼容上游新行为追加的修正；
+6. `custom: 分支维护工具` — 本目录。
+
+## 2. 上游更新后的迁移步骤
+
+```bash
+# 一次性：在你本地的 fnmedia-ext 仓库里
+git remote add upstream https://github.com/yujian0815/fnmedia-ext   # 已有可跳过
+
+# 每次上游发布新版本后
+custom/rebase-upstream.sh            # 默认迁移到上游最新 tag；也可指定：custom/rebase-upstream.sh v1.5.0
+#   ↳ 冲突时会停下，按提示解决后：git add … && git rebase --continue
+#   ↳ 然后：custom/rebase-upstream.sh --after-rebase v1.5.0   （只跑测试对比）
+git branch -f custom/main custom/v1.5.0
+python3 custom/build_local_fpk.py   # → dist/fnmedia-ext-1.5.0-custom.1.fpk
+```
+
+脚本做的事：拉上游 → 找出 `custom/main` 当前基于哪个上游 tag → 用
+`git rebase --onto <新tag> <旧tag>` 只搬运自定义提交 → 打开 `git rerere`（同样的冲突
+第二次会自动套用上次的解决方式）→ 跑全量测试并与上游自身测试结果对比，只列出
+「本分支新增」的失败 → 额外用**上游原版**的 `test_playback_baseline_242.py` 跑一遍。
+
+测试依赖可直接用仓库内离线 wheelhouse 安装（需要 Python 3.11，与 wheel 匹配）：
+
+```bash
+python3.11 -m venv .venv && .venv/bin/pip install --no-index --find-links wheelhouse fastapi httpx uvicorn pillow
+PYTHON=.venv/bin/python custom/rebase-upstream.sh
+```
+
+> 上游 GitHub 仓库是「公开剥离版」源码，自身就有约 19 个测试函数因私有模块缺失而失败
+> （如 `panFrame`、`guard_native_enabled`）。所以判断标准是「不比上游多失败」，不是全绿。
+
+### 冲突处理约定
+
+- **上游整体重写过的文件**（例如 v1.1 重做了 `admin_ui.py`）：以上游为准，再把本分支的
+  TMDb 设置卡片、CSS、JS 函数块补回去。本分支在这些文件里的改动都带 `custom:` 注释或
+  `artwork` / `tmdb-artwork` 前缀，便于搜索。
+- **函数参数 / 路由前缀清单**（`_aggregate_briefs`、`search_all`、用户解析路径列表等）：
+  两边参数合并，不二选一。
+- **上游已有同类功能**：同一路由只保留一个入口。上游实现作为兜底，本分支的实现作为
+  优先分支挂在入口最前面、拿不到可靠数据时返回 `None` 交回上游（例：
+  `person_list` → `_custom_person_list`）。
+- **上游新增的契约测试**与本分支行为冲突时，优先保持上游契约，把本分支行为收窄到
+  需要的客户端（例：合成季 `can_play` 默认 `None`，只在 Web 详情写入）。
+- **播放链路**（`main/preset/seg`、竞速、默认线、故障切换）：先读
+  `docs/PLAYBACK_BASELINE.md`，见下文第 4 节的已知偏离。
+
+## 3. 功能对照：哪些上游后来也做了
+
+对比基准：本分支 1.0.30 功能 vs 上游 v1.0.0 → v1.4.1-beta.1（2026-11-24）的代码。
+
+### 3.1 上游已实现（同类功能，实现方式不同）
+
+| 你的功能 | 上游对应实现（版本） | 合并处理 |
+|---|---|---|
+| TMDb 电影/剧集简介、评分、类型、背景图 | `proxy/tmdb.py` + `proxy/douban.py`：豆瓣为主、TMDB 补图与兜底，仅热门/海量八库（1.2 系列） | 两套并存；本分支 TMDb 设置为空时**自动沿用上游「关于」页的 TMDB API Key 与资源站代理** |
+| 演职人员列表 `person/list` | 上游同名路由，豆瓣/TMDB 演员表前 12 人 | 本分支（TMDb credits/aggregate credits，带人物详情 guid）优先，无数据回退上游 |
+| 继续观看横版图 | 上游 `inject._backdrop`：TMDB backdrop 或竖海报中心裁 16:9（`posterbadge.landscape`） | 剧集优先本分支单集剧照，其次上游 backdrop，再次上游裁切 |
+| TMDb 设置入口 | 上游「关于」页：启用开关 + 豆瓣开关 + API Key + 测试 | 本分支卡片保留（代理/读访问令牌/掩码/缓存清除），两处共用 Key |
+| 播放记录保存影片/集上下文 | 上游历史快照 `snapshot`（1.0.1-beta.2 精准续播） | 两者都写入：快照 + 本分支 title/year/season/episode 字段 |
+| 热榜冷片首次进入无资源、需刷新 | 上游 1.0.1-beta.2：冷片 genres 修正、约 1 秒自动刷出线路；`fast_soft_timeout` + 后台全源兜底 | 本分支「首批严格匹配先展示、慢源继续收集」接在上游快源绑定流程上 |
+| Web 季卡不显示集数 / 选集入口 | 上游 season/list 对 Web 补 `can_play=1` 与真实集数 | 合并：Web 端本季无可播集时改为置灰（`can_play=0`） |
+
+### 3.2 上游尚未实现（只有本分支有）
+
+| 功能 | 主要文件 |
+|---|---|
+| TMDb **单集剧照**（片名+年份+季+集严格匹配），缩略图/高清两档，缓存就绪后卡片自动替换 | `episodeart.py`、`/online/episode-still*`、`/v/api/ext/episode-art/ready` |
+| 有界 SQLite 剧照/元数据缓存、独立磁盘线程、清缓存 generation 隔离 | `artcache.py` |
+| TMDb 读访问令牌（Bearer）、独立代理 + 失败退避 + 直连回退、凭据 20%/60%/20% 掩码、CSRF 与 fnOS 反代端口兼容 | `artsettings.py`、`app.py` `/v/api/ext/tmdb-artwork*` |
+| 演员详情页 `person/{guid}`、`person/item/list` | `titlemeta.py` |
+| 「第X季」/末尾数字的 TMDb 季名回退匹配（季号 + 播出年份双校验） | `tmdbseries.py` |
+| 简介 HTML 标签 / `&nbsp;` / 连续空白清洗（PC 与手机端） | `displaytext.py`、`client.py` |
+| **本地飞牛影视资源优先播放**（同账号、同名同年、季集校验，缺集回退在线） | `localplay.py`、`nativeauth.py` |
+| 继续观看中本地条目与在线条目去重 | `app.py` `_dedupe_native_continue` |
+| 资源站停用后立刻从线路菜单/默认线/竞速中剔除；访问详情时按启用源重新核对 | `sourcechoice.py`、`schedule_visit_source_refresh` |
+| 自动起播每次对当前启用源重新竞速、失败按质量顺序回退（不复用冠军线记忆） | `app.py` `_serve_priority_episode` |
+| 热榜卡片「共几季 / 共几集」、`episode_number=0` 不再显示「第 0 集」 | `app.py` `chart_card`、`inject.py` |
+| 季播放按钮：有资源至少第 1 集、无资源置灰，季续播取本季最近观看集 | `inject.season_resume/season_play_info` |
+| 只读资源状态 `resource-state`、详情只读预览 `detail-preview` | `app.py` |
+| 搜索精确标题优先（完整中文片名不再被挤掉） | `app.py` `_search_title_rank` |
+| 「动漫新番」改名「热门动漫」 | `charts.py`、`admin_ui.py` |
+| 原生 Web 页适配：默认数字选集、背景裁切、2 秒超时单次重试、路由切换取消旧请求（fail-open） | `webdisplay.py` |
+
+## 4. 已知偏离与风险（迁移时请重点看）
+
+1. **播放基线偏离**：1.0.30 修改了 `tests/test_playback_baseline_242.py` 中
+   `test_app_default_line_does_not_start_race`（改为 `..._uses_race_then_quality_fallback`）。
+   也就是说，App/iOS 带 `line + auto=1` 起播时，本分支**会重新竞速**，而上游 v0.2.42 基线要求
+   沿用默认线不竞速。用上游原版该测试跑本分支会失败（502 ≠ 200）。这是 1.0.30 的
+   「每次起播重新测速」设计带来的，和你文档第 3 节写的红线不一致，需要你决定保留哪一种。
+2. **一级卡片不再是「线路文件夹」**：本分支把 `_vod_directory_card` 改为直接返回影片卡
+   （原实现改名为 `_legacy_vod_directory_card`，只在文件夹详情里使用）。上游 v1.0.0 起的
+   「TVBox 式二级线路海报墙」在一级入口因此不出现。
+3. `webdisplay.py` 依赖飞牛原生前端 bundle 的代码形态，无法在本地测试环境验证，需要实机看
+   PC / 手机浏览器 / fnOS 内嵌窗口。
+4. 上游 GitHub 源码是公开剥离版（`features.py` 中 DDUO/ADULT/CATVOD/DRPY/GUARD 全为 False，
+   夸克/UC/阿里网盘转存、PanSou、DRPY 等模块文件不在仓库里）。1.0.30 是基于 1.0.0-full 私有完整包
+   做的，所以用本分支源码打出的包**不含这些私有能力**；上游 v1.0.1-beta.3 起也已移除 Android/Guard 运行时。
+5. 插件内置更新器看到上游新版本时会提示升级；直接点更新会被官方包覆盖、丢失本分支功能。
+   请先按第 2 节迁移再安装本地包。

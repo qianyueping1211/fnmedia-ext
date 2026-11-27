@@ -61,3 +61,6 @@ dist/
 
 # 网盘功能内联第三方库(随pan私有)
 /proxy/_vendor/
+
+# custom branch
+/dist/
