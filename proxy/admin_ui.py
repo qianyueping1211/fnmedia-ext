@@ -57,6 +57,11 @@ h2.page-title{margin:4px 0 4px;font-size:22px;letter-spacing:-.01em}
   padding:18px 20px;margin-bottom:14px;box-shadow:var(--shadow);
   transition:box-shadow .2s var(--ease),border-color .2s var(--ease)}
 .card:hover{box-shadow:var(--shadow-hover)}
+#tmdbArtworkCard{--art-control-height:32px}
+.tmdb-setting-title{flex-wrap:nowrap!important;gap:12px!important}
+.tmdb-mark{display:block;height:20px;width:auto;max-width:calc(100% - 5em - 12px);object-fit:contain;flex-shrink:0}
+#artSave,#artTest,#artClear{height:var(--art-control-height);min-height:var(--art-control-height);padding-top:0;padding-bottom:0}
+@media(max-width:700px){#tmdbArtworkCard{--art-control-height:36px}}
 .card-title{font-weight:600;margin-bottom:4px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:15px}
 .card-sub{color:var(--muted);font-size:13px;margin:0 0 12px}
 .hint{color:var(--muted);font-size:13px;margin:6px 0}
@@ -341,6 +346,27 @@ pre.log{max-height:240px;overflow:auto;background:#0f1115;color:#d6dae0;border-r
       <h2 class="page-title">虚拟媒体库</h2>
       <p class="page-desc">插件在飞牛影视媒体库中虚拟出的内容。热门榜单与海量片库各自独立开关；每张库卡可单独「置顶」。</p>
 
+      <div class="card" id="tmdbArtworkCard">
+        <div class="card-title tmdb-setting-title"><img class="tmdb-mark" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHhtbG5zOnhsaW5rPSJodHRwOi8vd3d3LnczLm9yZy8xOTk5L3hsaW5rIiB2aWV3Qm94PSIwIDAgMjczLjQyIDM1LjUyIj48ZGVmcz48c3R5bGU+LmNscy0xe2ZpbGw6dXJsKCNsaW5lYXItZ3JhZGllbnQpO308L3N0eWxlPjxsaW5lYXJHcmFkaWVudCBpZD0ibGluZWFyLWdyYWRpZW50IiB5MT0iMTcuNzYiIHgyPSIyNzMuNDIiIHkyPSIxNy43NiIgZ3JhZGllbnRVbml0cz0idXNlclNwYWNlT25Vc2UiPjxzdG9wIG9mZnNldD0iMCIgc3RvcC1jb2xvcj0iIzkwY2VhMSIvPjxzdG9wIG9mZnNldD0iMC41NiIgc3RvcC1jb2xvcj0iIzNjYmVjOSIvPjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iIzAwYjNlNSIvPjwvbGluZWFyR3JhZGllbnQ+PC9kZWZzPjx0aXRsZT5Bc3NldCAzPC90aXRsZT48ZyBpZD0iTGF5ZXJfMiIgZGF0YS1uYW1lPSJMYXllciAyIj48ZyBpZD0iTGF5ZXJfMS0yIiBkYXRhLW5hbWU9IkxheWVyIDEiPjxwYXRoIGNsYXNzPSJjbHMtMSIgZD0iTTE5MS44NSwzNS4zN2g2My45QTE3LjY3LDE3LjY3LDAsMCwwLDI3My40MiwxNy43aDBBMTcuNjcsMTcuNjcsMCwwLDAsMjU1Ljc1LDBoLTYzLjlBMTcuNjcsMTcuNjcsMCwwLDAsMTc0LjE4LDE3LjdoMEExNy42NywxNy42NywwLDAsMCwxOTEuODUsMzUuMzdaTTEwLjEsMzUuNDJoNy44VjYuOTJIMjhWMEgwdjYuOUgxMC4xWm0yOC4xLDBINDZWOC4yNWguMUw1NS4wNSwzNS40aDZMNzAuMyw4LjI1aC4xVjM1LjRoNy44VjBINjYuNDVsLTguMiwyMy4xaC0uMUw1MCwwSDM4LjJaTTg5LjE0LjEyaDExLjdhMzMuNTYsMzMuNTYsMCwwLDEsOC4wOCwxLDE4LjUyLDE4LjUyLDAsMCwxLDYuNjcsMy4wOCwxNS4wOSwxNS4wOSwwLDAsMSw0LjUzLDUuNTIsMTguNSwxOC41LDAsMCwxLDEuNjcsOC4yNSwxNi45MSwxNi45MSwwLDAsMS0xLjYyLDcuNTgsMTYuMywxNi4zLDAsMCwxLTQuMzgsNS41LDE5LjI0LDE5LjI0LDAsMCwxLTYuMzUsMy4zNywyNC41MywyNC41MywwLDAsMS03LjU1LDEuMTVIODkuMTRabTcuOCwyOC4yaDRhMjEuNjYsMjEuNjYsMCwwLDAsNS0uNTVBMTAuNTgsMTAuNTgsMCwwLDAsMTEwLDI2YTguNzMsOC43MywwLDAsMCwyLjY4LTMuMzUsMTEuOSwxMS45LDAsMCwwLDEtNS4wOCw5Ljg3LDkuODcsMCwwLDAtMS00LjUyLDkuMTcsOS4xNywwLDAsMC0yLjYzLTMuMThBMTEuNjEsMTEuNjEsMCwwLDAsMTA2LjIyLDhhMTcuMDYsMTcuMDYsMCwwLDAtNC42OC0uNjNoLTQuNlpNMTMzLjA5LjEyaDEzLjJhMzIuODcsMzIuODcsMCwwLDEsNC42My4zMywxMi42NiwxMi42NiwwLDAsMSw0LjE3LDEuMyw3Ljk0LDcuOTQsMCwwLDEsMywyLjcyLDguMzQsOC4zNCwwLDAsMSwxLjE1LDQuNjUsNy40OCw3LjQ4LDAsMCwxLTEuNjcsNSw5LjEzLDkuMTMsMCwwLDEtNC40MywyLjgyVjE3YTEwLjI4LDEwLjI4LDAsMCwxLDMuMTgsMSw4LjUxLDguNTEsMCwwLDEsMi40NSwxLjg1LDcuNzksNy43OSwwLDAsMSwxLjU3LDIuNjIsOS4xNiw5LjE2LDAsMCwxLC41NSwzLjIsOC41Miw4LjUyLDAsMCwxLTEuMiw0LjY4LDkuMzIsOS4zMiwwLDAsMS0zLjEsM0ExMy4zOCwxMy4zOCwwLDAsMSwxNTIuMzIsMzVhMjIuNSwyMi41LDAsMCwxLTQuNzMuNWgtMTQuNVptNy44LDE0LjE1aDUuNjVhNy42NSw3LjY1LDAsMCwwLDEuNzgtLjIsNC43OCw0Ljc4LDAsMCwwLDEuNTctLjY1LDMuNDMsMy40MywwLDAsMCwxLjEzLTEuMiwzLjYzLDMuNjMsMCwwLDAsLjQyLTEuOEEzLjMsMy4zLDAsMCwwLDE1MSw4LjZhMy40MiwzLjQyLDAsMCwwLTEuMjMtMS4xM0E2LjA3LDYuMDcsMCwwLDAsMTQ4LDYuOWE5LjksOS45LDAsMCwwLTEuODUtLjE4aC01LjNabTAsMTQuNjVoN2E4LjI3LDguMjcsMCwwLDAsMS44My0uMiw0LjY3LDQuNjcsMCwwLDAsMS42Ny0uNywzLjkzLDMuOTMsMCwwLDAsMS4yMy0xLjMsMy44LDMuOCwwLDAsMCwuNDctMS45NSwzLjE2LDMuMTYsMCwwLDAtLjYyLTIsNCw0LDAsMCwwLTEuNTgtMS4xOCw4LjIzLDguMjMsMCwwLDAtMi0uNTUsMTUuMTIsMTUuMTIsMCwwLDAtMi4wNS0uMTVoLTUuOVoiLz48L2c+PC9nPjwvc3ZnPg==" alt="TMDb"/></div>
+        <p class="card-sub">用于电影背景图、剧集单集剧照、简介与演职人员信息获取及本地缓存，若无接口数据使用资源库信息兜底。</p>
+        <label class="field"><span>代理地址</span>
+          <input id="artProxy" type="text" autocomplete="off" placeholder="如 http://127.0.0.1:7893；留空直连"/>
+        </label>
+        <label class="field"><span>API 读访问令牌</span>
+          <input id="artToken" type="text" autocomplete="new-password" spellcheck="false" placeholder="填写 TMDb API 读访问令牌"/>
+        </label>
+        <label class="field"><span>API 密钥</span>
+          <input id="artKey" type="text" autocomplete="new-password" spellcheck="false" placeholder="填写 TMDb API 密钥"/>
+        </label>
+        <div class="hint">代理不可用时尝试直连，令牌与密钥填写任意一项即可，优先使用令牌。</div>
+        <div class="hint" id="artStatus" role="status">正在读取设置…</div>
+        <div class="btn-row">
+          <button class="primary small" id="artSave" onclick="saveArtworkSettings()">保存设置</button>
+          <button class="small" id="artTest" onclick="testArtworkSettings()">接口测试</button>
+          <button class="small" id="artClear" onclick="clearArtworkCache()">缓存清除</button>
+        </div>
+      </div>
+
       <div class="card">
         <div class="card-title">① 热门资源（各类目真实榜单）</div>
         <p class="card-sub">海报 / 评分 / 排名来自豆瓣榜单，后台定时刷新、打开秒读缓存；
@@ -349,7 +375,7 @@ pre.log{max-height:240px;overflow:auto;background:#0f1115;color:#d6dae0;border-r
         <label class="switch-row">
           <input type="checkbox" id="hotEnabled"/>
           <span>在飞牛影视媒体库显示热门四库
-            <span class="sub">🎬热门电影 · 📺热门剧集 · 🌸动漫新番 · 🎤热门综艺（独立开关，不影响海量四库）</span></span>
+            <span class="sub">🎬热门电影 · 📺热门剧集 · 🌸热门动漫 · 🎤热门综艺（独立开关，不影响海量四库）</span></span>
         </label>
         <label class="field" style="max-width:240px">
           <span>榜单自动刷新间隔（小时，1–24）</span>
@@ -653,6 +679,8 @@ pre.log{max-height:240px;overflow:auto;background:#0f1115;color:#d6dae0;border-r
         <div class="hint" id="aboutEdition"></div>
       </div>
 
+      <p class="hint">单集剧照来自 <a href="https://www.themoviedb.org/" target="_blank" rel="noopener">TMDb</a>。This product uses the TMDB API but is not endorsed or certified by TMDB.</p>
+
       <div class="card" id="updCard">
         <div class="card-title">🔄 版本更新</div>
         <div class="stack sm">
@@ -745,8 +773,9 @@ const FEAT_DDUO=false,FEAT_ADULT=false;
 function toast(m,kind){const t=$("toast");t.textContent=m;t.className="show "+(kind==="fail"?"fail":"ok");
   clearTimeout(window._tt);window._tt=setTimeout(()=>t.className="",2200);}
 function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));}
-async function jget(p){const r=await fetch(p);if(!r.ok)throw new Error(p+" "+r.status);return r.json();}
-async function jpost(p,b){const r=await fetch(p,{method:"POST",headers:{"Content-Type":"application/json"},
+const ARTWORK_CSRF="__FNMEDIA_ARTWORK_CSRF__";
+async function jget(p,headers){const r=await fetch(p,{headers:headers||{}});if(!r.ok)throw new Error(p+" "+r.status);return r.json();}
+async function jpost(p,b,headers){const r=await fetch(p,{method:"POST",headers:{"Content-Type":"application/json",...(headers||{})},
   body:JSON.stringify(b||{})});return r.json();}
 
 /* ---------- 页面切换 ---------- */
@@ -756,6 +785,7 @@ async function switchPage(page){
   window.scrollTo(0,0);
   if(page==="overview"){renderOverview();startLivePoll();}
   if(page==="library"){
+    loadArtworkSettings();
     Promise.all([loadLibs(),loadAccounts()]).then(()=>{
       renderLibrary();renderLibManage();renderAcl();
       if($("libPlacement")){
@@ -1035,11 +1065,12 @@ function renderOverview(){
   $("ovHotMeta").textContent=(STATUS.charts&&STATUS.charts.refreshing?"正在刷新…":"最近刷新："+fmtTs(STATUS.charts&&STATUS.charts.updated_at))
     +` · 电影${c.movie||0}/剧${c.tv||0}/动漫${c.anime||0}/综艺${c.variety||0}`
     +(STATUS.charts&&STATUS.charts.last_error?(" · "+STATUS.charts.last_error):"");
+
   $("ovLibs").innerHTML=libCards(c,cats);
 }
 function libCards(chartCounts,cats){
   const hot=[["🎬","热门电影",chartCounts.movie||0],["📺","热门剧集",chartCounts.tv||0],
-    ["🌸","动漫新番",chartCounts.anime||0],["🎤","热门综艺",chartCounts.variety||0]];
+    ["🌸","热门动漫",chartCounts.anime||0],["🎤","热门综艺",chartCounts.variety||0]];
   const catMap={movie:"海量电影",tv:"海量剧集",anime:"海量动漫",variety:"海量综艺"};
   const cat=[["🌐",catMap.movie,(cats.movie||{}).routes||0],["🌐",catMap.tv,(cats.tv||{}).routes||0],
     ["🌐",catMap.anime,(cats.anime||{}).routes||0],["🌐",catMap.variety,(cats.variety||{}).routes||0]];
@@ -1049,6 +1080,38 @@ function libCards(chartCounts,cats){
 }
 
 /* ---------- 虚拟媒体库 ---------- */
+function artworkSentence(value){const text=String(value||"").trim();return !text||/[。！？!?…]$/.test(text)?text:text+"。";}
+function artworkBody(){return {proxy:$("artProxy").value.trim(),token:$("artToken").value.trim(),api_key:$("artKey").value.trim()};}
+function fillArtworkSettings(data){
+  $("artProxy").value=data.proxy||"";$("artToken").value=data.token||"";$("artKey").value=data.api_key||"";
+  $("artStatus").textContent=data.configured?"已配置，凭据以掩码显示。":"尚未配置，使用原影视缩略图。";
+}
+async function loadArtworkSettings(){
+  $("artSave").disabled=true;$("artTest").disabled=true;$("artClear").disabled=true;
+  try{const r=await jget("/v/api/ext/tmdb-artwork",{"X-Fnmedia-Artwork-Csrf":ARTWORK_CSRF});if(r.code!==0)throw new Error(r.msg||"读取失败");fillArtworkSettings(r.data);
+    $("artSave").disabled=false;$("artTest").disabled=false;$("artClear").disabled=false;
+  }catch(e){$("artStatus").textContent=artworkSentence("读取失败："+e.message);}
+}
+async function artworkAction(test){
+  $("artSave").disabled=true;$("artTest").disabled=true;$("artClear").disabled=true;
+  $("artStatus").textContent=test?"正在测试当前填写的接口设置…":"正在保存…";
+  try{
+    const r=await jpost("/v/api/ext/tmdb-artwork"+(test?"/test":""),artworkBody(),{"X-Fnmedia-Artwork-Csrf":ARTWORK_CSRF});
+    if(r.code!==0)throw new Error(r.msg||"操作失败");
+    if(!test)fillArtworkSettings(r.data);
+    $("artStatus").textContent=artworkSentence((r.msg||"").replace(/[。！？!?]+$/,"")+(test?"；本次测试未保存设置":""));
+  }catch(e){$("artStatus").textContent=artworkSentence(e.message);}
+  finally{$("artSave").disabled=false;$("artTest").disabled=false;$("artClear").disabled=false;}
+}
+function saveArtworkSettings(){return artworkAction(false);}
+function testArtworkSettings(){return artworkAction(true);}
+async function clearArtworkCache(){
+  ["artSave","artTest","artClear"].forEach(id=>$(id).disabled=true);
+  $("artStatus").textContent="正在清理剧照缓存…";
+  try{const r=await jpost("/v/api/ext/tmdb-artwork/cache/clear",{},{"X-Fnmedia-Artwork-Csrf":ARTWORK_CSRF});if(r.code!==0)throw new Error(r.msg||"清理失败");$("artStatus").textContent=artworkSentence(r.msg);}
+  catch(e){$("artStatus").textContent=artworkSentence(e.message);}
+  finally{["artSave","artTest","artClear"].forEach(id=>$(id).disabled=false);}
+}
 let LIBS=[];
 let LIBMETA={placement:"front",order:[],anchor:""};
 let LOCALLIBS=[];
@@ -1206,7 +1269,7 @@ function renderLibrary(){
     $("hotLibs").innerHTML=LIBS.filter(x=>x.group==="hot").map(L=>libCardHtml(L,hotIc[catKeyOf(L.title)]||"🔥")).join("");
     $("catLibs").innerHTML=LIBS.filter(x=>x.group==="catalog").map(L=>libCardHtml(L,"🌐")).join("");
   }else{
-    $("hotLibs").innerHTML=[["movie","🎬","热门电影",c.movie||0],["tv","📺","热门剧集",c.tv||0],["anime","🌸","动漫新番",c.anime||0],["variety","🎤","热门综艺",c.variety||0]]
+    $("hotLibs").innerHTML=[["movie","🎬","热门电影",c.movie||0],["tv","📺","热门剧集",c.tv||0],["anime","🌸","热门动漫",c.anime||0],["variety","🎤","热门综艺",c.variety||0]]
         .map(([k,ic,t,n])=>`<div class="lib"><div class="ic">${ic}</div><div><div class="t">${t}</div><div class="c">${n} 条</div></div></div>`).join("");
     $("catLibs").innerHTML=[["movie","🌐海量电影"],["tv","🌐海量剧集"],["anime","🌐海量动漫"],["variety","🌐海量综艺"]]
       .map(([k,t])=>{const n=(cats[k]||{}).routes||0;
@@ -1215,6 +1278,7 @@ function renderLibrary(){
   $("hotStatus").textContent=(STATUS.charts&&STATUS.charts.refreshing?"正在后台刷新榜单…":"最近刷新："+fmtTs(STATUS.charts&&STATUS.charts.updated_at))
     +` · 数据源 ${(STATUS.charts&&STATUS.charts.provider_ok)||0}/${(STATUS.charts&&STATUS.charts.provider_total)||0}`
     +(STATUS.charts&&STATUS.charts.last_error?(" · "+STATUS.charts.last_error):"");
+
 }
 function fmtTs(ts){if(!ts)return"尚未刷新";const d=new Date(ts*1000),p=n=>String(n).padStart(2,"0");
   return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;}
