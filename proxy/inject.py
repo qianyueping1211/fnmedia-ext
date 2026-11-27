@@ -447,7 +447,7 @@ def season_play_info(season: dict):
     return info
 
 
-def season_item(b: dict, season: dict) -> dict:
+def season_item(b: dict, season: dict, *, playable_state: bool = False) -> dict:
     # CMS 保留合成季 number_of_episodes=0 的兼容约定；原生卡片通过
     # local_number_of_episodes 显示实际列表数量，不创建虚构的多季元数据。
     is_t4 = t4.coordinate_mode(b)
@@ -461,7 +461,11 @@ def season_item(b: dict, season: dict) -> dict:
     data.update(local_number_of_episodes=len(season["episode_guids"]),
                 local_number_of_seasons=_season_count(b))
     ep, ts = season_resume(season)
-    data.update(can_play=1 if ep else 0, play_item_guid=ep["ep_guid"] if ep else "",
+    # 上游契约：合成季默认 can_play=None（App/TV 依赖包装形状）。本分支的季播放
+    # 按钮（至少第 1 集、无资源置灰）只在调用方显式要求时（Web 详情）写入 can_play。
+    if playable_state:
+        data.update(can_play=1 if ep else 0)
+    data.update(play_item_guid=ep["ep_guid"] if ep else "",
                 play_error="" if ep else "本季暂无可播放集", ts=ts)
     if ep:
         data.update(media_guid=ep_media_guid(ep["ep_guid"]),

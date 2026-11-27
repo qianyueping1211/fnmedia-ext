@@ -81,7 +81,7 @@ class LocalPlaybackTests(unittest.IsolatedAsyncioTestCase):
             future.set_result(self.store._titles[guid])
         asyncio.get_running_loop().call_later(.02,bind)
         req=self.request('/v/api/v1/season/list/'+guid,method='GET')
-        with patch.object(app.chart_cache,'is_chart_guid',side_effect=lambda g:g==guid),patch.object(app,'start_resolve_chart',return_value=future),patch.object(app,'_load_t4_detail',new=AsyncMock(return_value=None)),patch.object(app,'_chart_cooldown_left',return_value=0),patch.object(app,'_xlib_on',return_value=False):
+        with patch.object(app.chart_cache,'is_chart_guid',side_effect=lambda g:g==guid),patch.object(app,'start_resolve_chart',return_value=future),patch.object(app,'_load_t4_detail',new=AsyncMock(return_value=None)),patch.object(app,'_chart_cooldown_left',return_value=0),patch.object(app,'_xlib_on',return_value=False,create=True):
             result=json.loads((await app.season_list_route(guid,req)).body)
         self.assertEqual(result['code'],0)
         self.assertEqual(len(result['data']),1)
@@ -91,7 +91,7 @@ class LocalPlaybackTests(unittest.IsolatedAsyncioTestCase):
     async def test_unmatched_chart_never_forwards_virtual_season_id(self):
         guid='9'*32
         req=self.request('/v/api/v1/season/list/'+guid,method='GET')
-        with patch.object(app.chart_cache,'is_chart_guid',side_effect=lambda g:g==guid),patch.object(app,'start_resolve_chart',return_value=None),patch.object(app,'_load_t4_detail',new=AsyncMock(return_value=None)),patch.object(app,'_chart_cooldown_left',return_value=0),patch.object(app,'_xlib_on',return_value=False):
+        with patch.object(app.chart_cache,'is_chart_guid',side_effect=lambda g:g==guid),patch.object(app,'start_resolve_chart',return_value=None),patch.object(app,'_load_t4_detail',new=AsyncMock(return_value=None)),patch.object(app,'_chart_cooldown_left',return_value=0),patch.object(app,'_xlib_on',return_value=False,create=True):
             result=json.loads((await app.season_list_route(guid,req)).body)
         self.assertEqual(result,{'code':0,'msg':'','data':[]})
         self.assertEqual(self.calls,[])

@@ -25,7 +25,7 @@ class ResourceOnlyTests(unittest.IsolatedAsyncioTestCase):
   self.assertIsNone(st.resolve_episode(b['guid'],'lzi::a',1))
   self.assertEqual(st.resolve_episode(b['guid'],'jisu::b',1)['url'],'https://b/2.m3u8')
   with patch.object(sm,'store',st):
-   season=inject.season_item(b,st.seasons(b['guid'])[0])
+   season=inject.season_item(b,st.seasons(b['guid'])[0],playable_state=True)
    self.assertEqual(season['can_play'],1)
    self.assertEqual(len(inject.episode_list(b)),3)
  async def test_resource_detail_entry_makes_no_external_metadata_request(self):

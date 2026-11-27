@@ -32,7 +32,7 @@ class ResourceStateTests(unittest.IsolatedAsyncioTestCase):
   self.assertEqual((await app.resource_state('f'*32,self.req())).status_code,404)
  async def test_cold_detail_marks_pending_and_completed_detail_marks_ready(self):
   future=asyncio.get_running_loop().create_future()
-  with patch.dict(app._chart_resolving,{self.guid:future},clear=True),patch.object(app,'start_resolve_chart',return_value=future),patch.object(app,'_chart_cooldown_left',return_value=0),patch.object(app,'_load_t4_detail',new=AsyncMock(return_value=None)),patch.object(app,'_apply_title_artwork'),patch.object(app,'_xlib_on',return_value=False),patch.object(app.titlemeta,'prime',new=AsyncMock()),patch.object(app,'schedule_visit_source_refresh'),patch.object(app.history,'get',return_value=None):
+  with patch.dict(app._chart_resolving,{self.guid:future},clear=True),patch.object(app,'start_resolve_chart',return_value=future),patch.object(app,'_chart_cooldown_left',return_value=0),patch.object(app,'_load_t4_detail',new=AsyncMock(return_value=None)),patch.object(app,'_apply_title_artwork'),patch.object(app,'_xlib_on',return_value=False,create=True),patch.object(app.titlemeta,'prime',new=AsyncMock()),patch.object(app,'schedule_visit_source_refresh'),patch.object(app.history,'get',return_value=None):
    first=json.loads((await app.item_detail(self.guid,self.req())).body)['data']
    self.assertEqual(first['_fnmedia_resource_state'],'pending')
    self.assertEqual(first['can_play'],1)
@@ -42,7 +42,7 @@ class ResourceStateTests(unittest.IsolatedAsyncioTestCase):
    self.assertEqual(second['_fnmedia_resource_state'],'ready')
    self.assertEqual(second['local_number_of_episodes'],1)
  async def test_unavailable_resource_detail_disables_play_without_starting_search(self):
-  with patch.dict(app._chart_resolving,{},clear=True),patch.object(app,'_chart_cooldown_left',return_value=30),patch.object(app,'start_resolve_chart',side_effect=AssertionError('cooldown')),patch.object(app,'_apply_title_artwork'),patch.object(app,'_xlib_on',return_value=False),patch.object(app.titlemeta,'prime',new=AsyncMock()),patch.object(app.history,'get',return_value=None):
+  with patch.dict(app._chart_resolving,{},clear=True),patch.object(app,'_chart_cooldown_left',return_value=30),patch.object(app,'start_resolve_chart',side_effect=AssertionError('cooldown')),patch.object(app,'_apply_title_artwork'),patch.object(app,'_xlib_on',return_value=False,create=True),patch.object(app.titlemeta,'prime',new=AsyncMock()),patch.object(app.history,'get',return_value=None):
    data=json.loads((await app.item_detail(self.guid,self.req())).body)['data']
    self.assertEqual(data['_fnmedia_resource_state'],'unavailable')
    self.assertEqual(data['can_play'],0)

@@ -39,7 +39,7 @@ class DetailPreviewTests(unittest.IsolatedAsyncioTestCase):
  async def test_synthetic_season_stream_list_never_forwards_unknown_guid(self):
   tokens=hm.set_current_user('u2')
   try:
-   with patch.object(app,'_load_t4_detail',new=AsyncMock(return_value=None)),patch.object(app,'_xlib_on',return_value=False),patch.object(app,'_qualities',return_value=[]),patch.object(app,'_warm_playlist'),patch.object(app,'forward_upstream',new=AsyncMock(side_effect=AssertionError('season must stay local'))):
+   with patch.object(app,'_load_t4_detail',new=AsyncMock(return_value=None)),patch.object(app,'_xlib_on',return_value=False,create=True),patch.object(app,'_qualities',return_value=[]),patch.object(app,'_warm_playlist'),patch.object(app,'forward_upstream',new=AsyncMock(side_effect=AssertionError('season must stay local'))):
     response=await app._stream_list_impl(self.season,self.request('/v/api/v1/stream/list/'+self.season))
    data=json.loads(response.body)['data'];self.assertEqual(data['video_streams'][0]['media_guid'],sm.ep_media_guid(self.episodes[2]))
   finally:hm.reset_current_user(tokens)

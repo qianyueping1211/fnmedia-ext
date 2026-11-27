@@ -24,7 +24,8 @@ class PosterLayoutTests(unittest.TestCase):
   self.assertEqual((row['guid'],row['media_guid'],row['ts'],row['season_number'],row['episode_number']),('ep','mg',75,2,3))
  def test_continue_has_fitted_fallback_when_only_portrait_exists(self):
   b=self.sample();row=inject.history_item(b,{'ts':15,'duration':300})
-  self.assertEqual(row['poster'],inject._poster(b['poster']))
+  # 上游 v1.4：无剧照时回退为源海报 16:9 中心裁切横幅（inject._backdrop）。
+  self.assertEqual(row['poster'],inject._backdrop(b['poster']))
   self.assertEqual((row['poster_width'],row['poster_height']),(0,0))
  def test_verified_episode_still_is_shared_by_detail_and_continue(self):
   b=self.sample();ep={'ep_guid':'e'*32,'online_guid':b['guid'],'season':1,'episode_number':2,'index':1,'ep_title':'第2集'}

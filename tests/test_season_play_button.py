@@ -18,7 +18,7 @@ class SeasonButtonTests(unittest.IsolatedAsyncioTestCase):
   self.bpatch=patch.object(storemodule,'store',self.st);self.bpatch.start()
  def tearDown(self):self.bpatch.stop();self.a.stop()
  def test_season_button_has_first_episode_target_without_history(self):
-  with patch.object(history,'get',return_value=None):row=inject.season_item(self.b,self.season)
+  with patch.object(history,'get',return_value=None):row=inject.season_item(self.b,self.season,playable_state=True)
   eg=episode_guid(self.b['guid'],'',0)
   self.assertEqual(row['type'],'Season');self.assertEqual(row['can_play'],1)
   self.assertEqual(row['play_item_guid'],eg);self.assertEqual(row['media_guid'],ep_media_guid(eg))
@@ -26,10 +26,10 @@ class SeasonButtonTests(unittest.IsolatedAsyncioTestCase):
   eg1=episode_guid(self.b['guid'],'',0);eg3=episode_guid(self.b['guid'],'',2)
   records={eg1:{'updated_at':200,'ts':100,'position_ts':40},eg3:{'updated_at':100,'ts':500}}
   with patch.object(history,'get',side_effect=lambda g:records.get(g)):
-   row=inject.season_item(self.b,self.season)
+   row=inject.season_item(self.b,self.season,playable_state=True)
   self.assertEqual(row['play_item_guid'],eg1);self.assertEqual(row['ts'],40)
  def test_empty_season_remains_unplayable(self):
-  with patch.object(history,'get',return_value=None):row=inject.season_item(self.b,dict(self.season,episode_guids=[]))
+  with patch.object(history,'get',return_value=None):row=inject.season_item(self.b,dict(self.season,episode_guids=[]),playable_state=True)
   self.assertEqual(row['can_play'],0);self.assertEqual(row['play_item_guid'],'')
  def test_episode_cards_still_have_native_episode_identity(self):
   rows=inject.episode_list(self.b)
@@ -43,3 +43,7 @@ class SeasonButtonTests(unittest.IsolatedAsyncioTestCase):
    response=await app.play_info(req)
   data=json.loads(response.body)['data']
   self.assertEqual(data['type'],'Episode');self.assertEqual(data['guid'],episode_guid(self.b['guid'],'',0))
+
+ def test_default_season_keeps_upstream_wrapper_shape(self):
+  with patch.object(history,'get',return_value=None):row=inject.season_item(self.b,self.season)
+  self.assertIsNone(row['can_play'])

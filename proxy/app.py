@@ -3624,7 +3624,7 @@ async def item_detail(guid: str, request: Request):
         if brief:
             season = next((row for row in store.seasons(og) if row["season"] == sn), None)
             if season:
-                data = inj.season_item(brief, dict(season, guid=guid))
+                data = inj.season_item(brief, dict(season, guid=guid), playable_state=_client_of(request).is_web)
                 data["parent_guid"] = _line_item_guid(og, line, 0)
                 ep, _ts = inj.season_resume(season)
                 if ep:
@@ -3811,7 +3811,7 @@ async def item_detail(guid: str, request: Request):
         tv = season["online_guid"]
         schedule_visit_source_refresh(tv)
         brief = store.get_title_by_guid(tv)
-        data = inj.season_item(brief, dict(season, guid=guid))
+        data = inj.season_item(brief, dict(season, guid=guid), playable_state=_client_of(request).is_web)
         data['_fnmedia_virtual_tv']=True
         return JSONResponse({"code": 0, "msg": "",
                              "data": clientmod.normalize_detail(data, client)})
@@ -3909,7 +3909,8 @@ async def season_list_route(guid: str, request: Request):
     # 故仅对 Web 端把季卡补成可播放 + 真实集数，纯展示层差异，不改任何播放/选线策略。
     if client.kind == clientmod.WEB:
         for row in rows:
-            row["can_play"] = 1
+            # custom: 有资源至少可播第 1 集；本季无可播集时置灰。
+            row["can_play"] = 0 if row.get("play_error") else 1
             if not row.get("number_of_episodes"):
                 if fixed_line:
                     row["number_of_episodes"] = _line_episode_count(guid, fixed_line)
