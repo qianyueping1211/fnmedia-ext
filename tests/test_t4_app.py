@@ -54,7 +54,7 @@ class AppTests(unittest.IsolatedAsyncioTestCase):
         self.parse = 0
         self.wrapper = "mp4"
         for module, name, value in [
-            (appmod, "config", self.config), (appmod, "store", self.store),
+            (appmod, "config", self.config), (configmod, "config", self.config), (appmod, "store", self.store),
             (appmod, "history", self.history), (storemod, "store", self.store),
             (appmod, "t4_service", t4_service.T4Service(self.store, self.config)),
             (appmod, "t4_media", t4_media.T4Media()),
@@ -624,6 +624,7 @@ class AppTests(unittest.IsolatedAsyncioTestCase):
         ]
         with patch.object(appmod.store, "resolve_media_guid", return_value=target), \
                 patch.object(appmod.store, "target_lines", return_value=raw), \
+                patch.object(appmod.config, "enabled_sources", return_value=[{"id": sid} for sid in ("lzi", "baofeng", "youku")]), \
                 patch.object(appmod, "_pansou_available", return_value=False), \
                 patch.object(appmod.inj, "episode_stream_list", return_value={
                     "files": [{}], "video_streams": [{}], "audio_streams": []}):
