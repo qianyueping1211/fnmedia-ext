@@ -76,7 +76,7 @@ class PlaybackBaseline242Tests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("/v/media/online/mg/seg?", body)
         async_filter.assert_not_awaited()
 
-    async def test_app_default_line_does_not_start_race(self):
+    async def test_app_auto_start_uses_race_then_quality_fallback(self):
         picked = {"online_guid": "og", "line": "lzi::lzm3u8", "index": 0,
                   "url": "https://media.test/list.m3u8", "title": "测试片"}
         req = Request({"type": "http", "method": "GET", "path": "/online/mg/main.m3u8",
@@ -86,6 +86,9 @@ class PlaybackBaseline242Tests(unittest.IsolatedAsyncioTestCase):
         body = "#EXTM3U\n#EXTINF:4,\na.ts\n"
         with patch.object(appmod, "_await_pending_chart", new=AsyncMock(return_value="")), \
                 patch.object(appmod, "_pick_episode", return_value=picked), \
+                patch.object(appmod, "_episode_candidates", return_value=[picked]), \
+                patch.object(appmod, "_probe_target", new=AsyncMock(return_value=True)), \
+                patch.object(appmod, "_race_fastest", new=AsyncMock(return_value=picked)), \
                 patch.object(appmod, "_dodge_known_bad", return_value=picked), \
                 patch.object(appmod, "_autofail_on", return_value=True), \
                 patch.object(appmod, "_ensure_playable", new=ensure), \
@@ -95,7 +98,7 @@ class PlaybackBaseline242Tests(unittest.IsolatedAsyncioTestCase):
                 patch.object(appmod, "_is_slow_line", return_value=False):
             response = await appmod.hls_main("mg", req)
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(ensure.await_args.kwargs["auto"], False)
+        ensure.assert_not_awaited()
 
     async def test_no_background_fill_or_prewarm_tasks(self):
         self.assertIsNone(appmod.start_fill_lines("og"))

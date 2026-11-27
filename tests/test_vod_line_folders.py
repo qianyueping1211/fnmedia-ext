@@ -101,8 +101,8 @@ class VodLineFolderTests(unittest.IsolatedAsyncioTestCase):
         row = appmod.chart_card({"guid": "og", "cat": "movie", "title": "蜘蛛侠：崭新之日",
                                   "year": "2026", "rating": 8.0, "cover": "https://img.test/p.jpg",
                                   "tags": [], "desc": ""})
-        self.assertEqual(row["type"], "Directory")
-        self.assertEqual(row["can_play"], 0)
+        self.assertEqual(row["type"], "Movie")
+        self.assertEqual(row["can_play"], 1)
 
     def test_movie_filter_does_not_hide_directory(self):
         item = {"guid": "og", "cat": "movie", "title": "蜘蛛侠：崭新之日",
@@ -111,7 +111,7 @@ class VodLineFolderTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(appmod.chart_cache, "items", return_value=[item]):
             rows = appmod._chart_rows_all({"tags": {"type": ["Movie"]}}, "movie")
         self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["type"], "Directory")
+        self.assertEqual(rows[0]["type"], "Movie")
 
     def test_folder_guid_is_idempotent_and_detail_is_directory(self):
         self.assertEqual(appmod._line_folder_guid("og"),
