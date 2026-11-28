@@ -5679,9 +5679,28 @@ def _relay_err_tail(j: dict, limit: int = 300) -> str:
     try:
         with open(j["path"] + ".err", "rb") as fh:
             data = fh.read()[-limit:]
-        return data.decode("utf-8", "replace").replace("\n", " | ").strip()
+        text = data.decode("utf-8", "replace").replace("\n", " | ").strip()
     except OSError:
         return ""
+    # 日志不落播放地址的路径/签名/token：URL 只保留协议与主机。
+    return re.sub(r"(https?://[^/\s'\"]+)[^\s'\"]*", r"\1/…", text)
+
+
+# ffmpeg 报错里表示“根本连不上源站”的特征（区别于 404/格式错误这类单集问题）。
+_RELAY_UNREACHABLE_RE = re.compile(
+    r"connection refused|connection timed out|timed out|timeout|name or service not known|"
+    r"failed to resolve|temporary failure in name resolution|no route to host|"
+    r"network is unreachable|connection reset|could not resolve",
+    re.I)
+
+
+def _relay_err_unreachable(err: str) -> bool:
+    return bool(err and _RELAY_UNREACHABLE_RE.search(err))
+
+
+# ffmpeg 读源超时（微秒）。默认无超时：源站不响应时要等 TCP 自己放弃（可达分钟级），
+# iOS 端就一直“加载中”。10 秒足够慢源首包，同时让死源尽快失败、触发换线。
+_RELAY_RW_TIMEOUT_US = "10000000"
 
 
 def _relay_drop(key: str):
@@ -6475,6 +6494,23 @@ async def _relay_index_worker(j: dict):
                        os.path.basename(j.get("path", "")))
 
 
+class RelayUnresolved(ValueError):
+    """播放页/分享页没能解析出真实媒体地址（不能交给 ffmpeg）。"""
+
+
+_RELAY_PAGE_RE = re.compile(r"/(share|play|player)/[A-Za-z0-9]+")
+_RELAY_MEDIA_RE = re.compile(r"\.(m3u8|mp4|flv|mkv|ts)(\?|$)", re.I)
+
+
+def _relay_page_url(url) -> bool:
+    """是否是需要解析的播放页地址（而不是 m3u8/mp4 等媒体地址）。"""
+    u = str(url or "")
+    if not u.lower().startswith(("http://", "https://")):
+        return False
+    path = urllib.parse.urlsplit(u).path
+    return bool(_RELAY_PAGE_RE.search(path)) and not _RELAY_MEDIA_RE.search(u)
+
+
 async def _ensure_relay_job(target: dict, request: Request = None) -> dict:
     """单飞启动/复用 ffmpeg remux；续播从对应源时间开始但保留绝对时间戳。"""
     resume = int(target.get("_relay_start") or 0)
@@ -6518,6 +6554,10 @@ async def _ensure_relay_job(target: dict, request: Request = None) -> dict:
         key = _relay_key(target)
         _RELAY_RESUME_FALLBACK[failed_key] = key
 
+    # custom: 分享/播放页（/share/<id> 等）即使上游记录丢了 resolve 标记也必须先解析，
+    # 否则 ffmpeg 拿到 HTML 页面立即 "Invalid data" 退出（PC 端 HLS 会解析、能播）。
+    if _relay_page_url(target.get("url")) and not target.get("resolve"):
+        target = dict(target, resolve=True)
     needs_resolve = any(target.get(k) for k in
                         ("resolve", "redirect", "xsrc", "catvod", "drpy", "guard", "spider_src"))
     if request is not None and needs_resolve:
@@ -6540,6 +6580,10 @@ async def _ensure_relay_job(target: dict, request: Request = None) -> dict:
         target = dict(target, _relay_full_headers=True)
         target = await _resolve_if_needed(target, request) or target
         target = dict(target, _relay_start=resume)
+        if _relay_page_url(target.get("url")):
+            _log.warning("iOS relay 分享页解析失败 line=%s host=%s", target.get("line") or "-",
+                         urllib.parse.urlsplit(str(target.get("url") or "")).netloc or "-")
+            raise RelayUnresolved("relay 分享页未解析出媒体地址")
     if not target.get("url"):
         raise ValueError("relay 未解析出媒体地址")
     # stream/list、stream、play/play 会连续预热同一目标；锁内二次检查，避免多个
@@ -6592,6 +6636,8 @@ async def _ensure_relay_job(target: dict, request: Request = None) -> dict:
         if resume:
             # HLS 输入 seek 直接跳到对应分片，避免从 0 顺序下载整部片。
             cmd += ["-ss", str(resume)]
+        if str(target["url"]).lower().startswith(("http://", "https://")):
+            cmd += ["-rw_timeout", _RELAY_RW_TIMEOUT_US]
         cmd += ["-i", target["url"], "-c", "copy"]
         if resume:
             # fncache续播需要零基时间轴：输入仍跳到全片resume，输出从0开始。
@@ -6763,31 +6809,63 @@ async def _relay_wait_done(j: dict, timeout: float) -> bool:
     return j["proc"].returncode is not None
 
 
-async def _relay_failover_target(target: dict, request: Request) -> dict | None:
+def _source_dead(target: dict) -> bool:
+    try:
+        sk = sourcehealth.source_key_of(target.get("line"), target)
+        return bool(sk) and sourcehealth.is_dead(sk)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+async def _relay_failover_target(target: dict, request: Request,
+                                 failed_job: dict | None = None) -> dict | None:
     """自动起播 relay 的换线判断；需要换线时返回新目标，否则 None。
 
     1) 当前线已在坏线记忆中（例如网页端刚换过线）→ 直接找可用线；
-    2) 当前线同 key 的 relay 任务已失败（ffmpeg 非 0 退出且没有媒体数据）→ 标坏线再找。
-    只探测候选、不改变显式手动选线（无 auto=1 的请求不会走到这里）。"""
-    try:
-        key = _relay_key(dict(target, _relay_start=_ios_resume_seconds(target, request)))
-    except Exception:  # noqa: BLE001
-        key = None
-    failed = _RELAY_JOBS.get(key) if key else None
+    2) 当前线所在资源站已熔断（含“连不上”快速熔断）→ 不再先让 ffmpeg 撞一次，直接找；
+    3) 当前线同 key 的 relay 任务已失败（ffmpeg 非 0 退出且没有媒体数据）→ 标坏线再找。
+    1、2 是零成本判断（不发网络请求），所以健康默认线照常直接起播、不竞速。
+    只在自动起播（auto=1 或其换线后的 af=1）时调用，不改变显式手动选线。"""
+    failed = failed_job
+    key = None
+    if failed is None:
+        try:
+            key = _relay_key(dict(target, _relay_start=_ios_resume_seconds(target, request)))
+        except Exception:  # noqa: BLE001
+            key = None
+        failed = _RELAY_JOBS.get(key) if key else None
+    else:
+        key = failed.get("key")
     job_failed = bool(failed and failed["proc"].returncode not in (None, 0)
                       and not _relay_has_media(failed))
-    if not (_line_is_bad(target) or job_failed):
+    known_bad = _line_is_bad(target)
+    src_dead = _source_dead(target)
+    if not (known_bad or src_dead or job_failed):
         return None
     if job_failed:
-        _log.warning("iOS relay line failed line=%s rc=%s err=%s", target.get("line"),
-                     failed["proc"].returncode, _relay_err_tail(failed) or "-")
+        err = _relay_err_tail(failed)
+        unreachable = _relay_err_unreachable(err)
+        _log.warning("iOS relay line failed line=%s rc=%s unreachable=%s err=%s",
+                     target.get("line"), failed["proc"].returncode,
+                     int(unreachable), err or "-")
+        try:
+            sk = sourcehealth.source_key_of(target.get("line"), target)
+            if sk:
+                sourcehealth.record(sk, False, hard=unreachable)
+        except Exception:  # noqa: BLE001
+            pass
         async with _RELAY_LOCK:
-            if _RELAY_JOBS.get(key) is failed:
+            if key and _RELAY_JOBS.get(key) is failed:
                 _relay_drop(key)
+    elif src_dead:
+        _log.info("iOS relay 跳过已熔断资源站 line=%s", target.get("line"))
     _mark_line_bad(target)
     alt = await _find_playable(target, request, skip_current=True)
     if alt is None or alt.get("line") == target.get("line"):
         _log.warning("iOS relay failover found no playable line from %s", target.get("line"))
+        if src_dead and not job_failed and not known_bad:
+            # 只是源级熔断、没有更好的线：仍让默认线试一次（熔断可能误判抖动）。
+            _LINE_BAD.pop(_line_bad_key(target), None)
         return None
     _log.info("iOS relay 自动换线 %s -> %s", target.get("line"), alt.get("line"))
     return dict(alt, online_guid=alt.get("online_guid") or target.get("online_guid"))
@@ -6805,8 +6883,11 @@ async def ios_relay(mg: str, request: Request):
                         headers={"Cache-Control": "no-store"})
     # custom: 自动起播（auto=1）的 relay 与 main.m3u8 一致做故障切换。原先 relay 没有换线：
     # 默认线失效时 ffmpeg 立即退出→任务被丢弃重建→代际变化→iOS 收到 410 后无限重试。
+    # af=1：本 relay 链接来自自动起播后的换线重定向，后续失败仍可继续自动换线。
+    autofail = ((request.query_params.get("auto") == "1"
+                 or request.query_params.get("af") == "1") and _autofail_on())
     switched = False
-    if request.query_params.get("auto") == "1" and _autofail_on():
+    if autofail:
         alt = await _relay_failover_target(target, request)
         if alt is not None:
             target, switched = alt, True
@@ -6814,7 +6895,25 @@ async def ios_relay(mg: str, request: Request):
         j = await _ensure_relay_job(target, request)
     except Exception as exc:  # noqa: BLE001
         _log.warning("ios relay spawn failed: %r", exc)
-        return Response("relay 不可用", status_code=502)
+        j = None
+        if autofail and isinstance(exc, ValueError):
+            # 解析不出媒体地址：当场标坏线换线，不启动必然失败的 ffmpeg。
+            _mark_line_bad(target)
+            alt = await _find_playable(target, request, skip_current=True)
+            if alt is not None and alt.get("line") != target.get("line"):
+                _log.info("iOS relay 自动换线 %s -> %s (解析失败)",
+                          target.get("line"), alt.get("line"))
+                target = dict(alt, online_guid=alt.get("online_guid") or target.get("online_guid"))
+                switched = True
+                try:
+                    j = await _ensure_relay_job(target, request)
+                except Exception as exc2:  # noqa: BLE001
+                    _log.warning("ios relay failover spawn failed: %r", exc2)
+                    j = None
+        if j is None:
+            return Response("relay 不可用", status_code=502)
+    if autofail:
+        j["autofail"] = True
     j.setdefault("key", _relay_key(dict(target or {},
                                        _relay_start=int(j.get("start") or 0))))
     j["mg"] = str(mg)  # 服务端权威归属：会话坐标解析不得跨媒体串用代际。
@@ -6833,13 +6932,17 @@ async def ios_relay(mg: str, request: Request):
     if _stale_job():
         return _stale_response()
 
-    def _redirect_to_job(job: dict):
+    def _redirect_to_job(job: dict, tgt: dict | None = None):
+        tgt = tgt or target
         _bind_ios_relay_play_context(mg, job, request)
-        query = urllib.parse.urlencode({
-            "line": target.get("line", ""), "index": target.get("index", 0),
+        params = {
+            "line": tgt.get("line", ""), "index": tgt.get("index", 0),
             "start": int(job.get("start") or 0),
             "g": str(job.get("generation") or ""),
-        })
+        }
+        if job.get("autofail"):
+            params["af"] = "1"
+        query = urllib.parse.urlencode(params)
         return RedirectResponse(
             url=f"{ONLINE_PREFIX}/{mg}/relay?{query}", status_code=302,
             headers={"Cache-Control": "no-store", "Connection": "close"},
@@ -6849,6 +6952,7 @@ async def ios_relay(mg: str, request: Request):
     requested_generation = request.query_params.get("g") or ""
     if switched and requested_generation != job_generation:
         # 已换到新线路：把客户端重定向到新线路、新代际的 relay 地址（不再 410 死循环）。
+        _rebind_relay_failover_sessions(mg, requested_generation, j, request)
         return _redirect_to_job(j)
     if job_generation and requested_generation != job_generation:
         # 只有明确的full/覆盖复用别名可换URL；同key旧代际仍必须410。
@@ -6928,6 +7032,26 @@ async def ios_relay(mg: str, request: Request):
         full = await _ensure_relay_job(target, request)
         return _redirect_to_job(full)
 
+    async def _relay_inline_failover():
+        """custom: 自动起播任务在本次请求等待中就失败（还没交付任何字节）时，当场换线
+        并 302 到新线路 relay，不再先回 502/410 让 iPhone 绕一圈重试。"""
+        real_delivered = int(j.get("delivered") or 0) > int(j.get("compatible_delivered") or 0)
+        if not j.get("autofail") or real_delivered or request.scope.get("_relay_failover"):
+            return None
+        request.scope["_relay_failover"] = True
+        alt = await _relay_failover_target(target, request, failed_job=j)
+        if alt is None:
+            return None
+        try:
+            nj = await _ensure_relay_job(alt, request)
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("ios relay failover spawn failed: %r", exc)
+            return None
+        nj["autofail"] = True
+        _rebind_relay_failover_sessions(
+            mg, request.query_params.get("g") or str(j.get("generation") or ""), nj, request)
+        return _redirect_to_job(nj, alt)
+
     if rng:
         suffix = re.fullmatch(r"bytes=-(\d+)", rng.strip())
         if suffix:
@@ -6978,6 +7102,9 @@ async def ios_relay(mg: str, request: Request):
             if sz <= s:
                 if rc is not None:
                     if rc != 0:
+                        moved = await _relay_inline_failover()
+                        if moved is not None:
+                            return moved
                         return Response("relay 转封装失败", status_code=502,
                                         headers={"Cache-Control": "no-store"})
                     total = _total(sz)
@@ -7777,6 +7904,29 @@ def _bind_ios_relay_session(mg: str, generation: str, request: Request,
                   str(mg)[:8], str(generation)[:8], session[:8])
     except Exception:
         _log.debug("iOS relay session bind failed", exc_info=True)
+
+
+def _rebind_relay_failover_sessions(mg: str, old_generation: str, job: dict,
+                                    request: Request) -> None:
+    """custom: 自动换线后把播放会话指向新任务代际。
+
+    会话在 media/range 时登记的是旧线路任务代际；换线后旧任务被丢弃，若不改登记，
+    之后的 play/record 都会因“会话对应的任务已淘汰”被跳过（进度不记录）。"""
+    new_g = str(job.get("generation") or "")
+    if not mg or not new_g or _client_of(request).kind != clientmod.IOS:
+        return
+    try:
+        if request.headers.get("play-link"):
+            _bind_ios_relay_session(mg, new_g, request)
+        if old_generation:
+            for key, val in list(_RELAY_PLAY_SESSION.items()):
+                if val == (str(mg), str(old_generation)):
+                    _RELAY_PLAY_SESSION[key] = (str(mg), new_g)
+                    _log.info("iOS relay session rebound mg=%s g=%s->%s session=%s",
+                              str(mg)[:8], str(old_generation)[:8], new_g[:8],
+                              str(key[1])[:8])
+    except Exception:  # noqa: BLE001
+        _log.debug("iOS relay session rebind failed", exc_info=True)
 
 
 def _bind_ios_relay_play_context(mg: str, j: dict, request: Request):
@@ -8894,7 +9044,8 @@ async def _probe_latency(cand: dict, request: Request,
                         await r.aclose()
                     except Exception:
                         pass
-            except Exception:
+            except Exception as exc:  # noqa: BLE001
+                _note_unreachable(exc)
                 return None
             if status >= 400:
                 return None
@@ -8970,19 +9121,27 @@ async def _probe_latency(cand: dict, request: Request,
                         await sr.aclose()
                     except Exception:
                         pass
-        except Exception:
+        except Exception as exc:  # noqa: BLE001
+            _note_unreachable(exc)
             return None
         return time.time() - t0
-    except Exception:
+    except Exception as exc:  # noqa: BLE001
+        _note_unreachable(exc)
         return None
 
 
 async def _probe_target(cand: dict, request: Request) -> bool:
     """探测某条线路是否可播（HLS 顺带构建播放列表缓存）。布尔版，供故障切换复用。"""
-    lat = await _probe_latency(cand, request, build_hls=True)
+    holder: dict = {}
+    tok = _PROBE_NET.set(holder)
+    try:
+        lat = await _probe_latency(cand, request, build_hls=True)
+    finally:
+        _PROBE_NET.reset(tok)
     sk = sourcehealth.source_key_of(cand.get("line"), cand)
     if sk:
-        sourcehealth.record(sk, lat is not None, lat or 0.0)
+        sourcehealth.record(sk, lat is not None, lat or 0.0,
+                            hard=lat is None and bool(holder.get("unreachable")))
     return lat is not None
 
 
@@ -9051,10 +9210,50 @@ async def _verify_rewritten_first_seg(body: str, request: Request,
 
 async def _find_playable(picked: dict, request: Request,
                          skip_current: bool = False) -> dict | None:
-    """并行探测候选线路，返回（按优先级排序后的）首个可用目标（故障切换用）。"""
+    """并行探测候选线路，返回（按优先级排序后的）首个可用目标（故障切换用）。
+
+    custom: 原实现是逐条串行探测（每条最多数秒），死线多时换线要等很久。现在：
+    ①零成本预排序——坏线记忆/源级熔断（含“连不上”快速熔断）的候选沉底，不排除；
+    ②最多 _RACE_CONCURRENCY 路并发探测，但结果仍按优先级取“第一条可用”，
+      不是按速度竞速，选线语义与串行完全一致，只是不再排队等前面的死线超时。"""
     cands = _episode_candidates(picked, include_current=not skip_current)
-    for cand in cands:
-        if await _probe_target(cand, request):
+    if not cands:
+        return None
+
+    def _known_bad(c: dict) -> bool:
+        if _line_is_bad(c):
+            return True
+        try:
+            sk = sourcehealth.source_key_of(c.get("line"), c)
+            return bool(sk) and sourcehealth.is_dead(sk)
+        except Exception:  # noqa: BLE001
+            return False
+
+    cands = sorted(cands, key=_known_bad)  # 稳定排序：同档内保持原优先级
+    sem = asyncio.Semaphore(_RACE_CONCURRENCY)
+    found = asyncio.Event()
+
+    async def run(c: dict) -> bool:
+        async with sem:
+            if found.is_set():
+                return False  # 已有更高优先级可用线：排队中的探测不再发起
+            return await _probe_target(c, request)
+
+    def _consume(t: asyncio.Task) -> None:
+        if not t.cancelled():
+            t.exception()
+
+    tasks = [asyncio.ensure_future(run(c)) for c in cands]
+    for t in tasks:
+        t.add_done_callback(_consume)
+    for cand, task in zip(cands, tasks):
+        try:
+            # shield：已在途的探测（可能在建共享清单缓存）不被取消，让它自然结束。
+            ok = await asyncio.shield(task)
+        except Exception:  # noqa: BLE001
+            ok = False
+        if ok:
+            found.set()
             return cand
         _mark_line_bad(cand)
     return None
@@ -10556,6 +10755,17 @@ def _first_variant(text: str, base: str) -> str | None:
     return urllib.parse.urljoin(base, uri)
 
 
+# custom: 本次探测是否遇到“连不上源站”（DNS/拒连/连接超时）。用于源级快速熔断。
+import contextvars as _contextvars  # noqa: E402
+_PROBE_NET: _contextvars.ContextVar = _contextvars.ContextVar("fnmedia_probe_net", default=None)
+
+
+def _note_unreachable(exc: BaseException) -> None:
+    holder = _PROBE_NET.get()
+    if holder is not None and isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
+        holder["unreachable"] = True
+
+
 async def _fetch_playlist(request: Request, url: str, headers: dict,
                           tries: int = 3, timeout: float = 15.0):
     """抓取并跟随嵌套 master，返回最终媒体列表文本与其基准 URL。失败返回 (None,url)。"""
@@ -10566,7 +10776,8 @@ async def _fetch_playlist(request: Request, url: str, headers: dict,
     for _ in range(4):
         try:
             r = await ext_get_retry(request, cur, headers, tries=tries, timeout=15.0)
-        except Exception:
+        except Exception as exc:  # noqa: BLE001
+            _note_unreachable(exc)
             return None, cur
         if r.status_code != 200:
             return None, cur

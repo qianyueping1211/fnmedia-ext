@@ -142,3 +142,14 @@ PYTHON=.venv/bin/python custom/rebase-upstream.sh
    做的，所以用本分支源码打出的包**不含这些私有能力**；上游 v1.0.1-beta.3 起也已移除 Android/Guard 运行时。
 5. 插件内置更新器看到上游新版本时会提示升级；直接点更新会被官方包覆盖、丢失本分支功能。
    请先按第 2 节迁移再安装本地包。
+6. **iOS relay 自动换线（custom.6–7）**：上游 relay 没有故障切换。本分支只在自动起播
+   （`auto=1`，或换线重定向带的 `af=1`）时：
+   - 零成本前置跳过：当前线在坏线记忆中、或其资源站已熔断，就不先启动 ffmpeg，直接按优先级找可用线；
+   - 分享/播放页（`/share/<id>` 等）即使记录缺 `resolve` 标记也先解析，解析不出就不交给 ffmpeg，直接换线；
+   - ffmpeg 加 `-rw_timeout 10s`，死源尽快失败；等待中失败（还没交付真实字节）当场 302 到新线路，
+     并把 play/record 会话改绑到新任务代际；
+   - `_find_playable` 改为最多 4 路并发探测，但仍按优先级取第一条可用（不是测速竞速）；
+   - `sourcehealth`：连接级失败（DNS/拒连/连接超时）连续 2 次即熔断 3 分钟（普通失败仍是 5 次）。
+     这会影响网页端竞速候选排序（死源沉底，不排除）。
+   手动选线（无 auto/af）不换线，行为与上游一致。测试：`tests/test_ios_relay_failover.py`、
+   `tests/test_ios_relay_prefilter.py`。

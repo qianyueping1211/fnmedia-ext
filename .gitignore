@@ -64,3 +64,6 @@ dist/
 
 # custom branch
 /dist/
+
+# custom: 运行期 relay 临时文件（测试也会写入）
+/proxy/state/

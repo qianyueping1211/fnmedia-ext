@@ -1,4 +1,0 @@
-[tcp @ 0x561a61d454c0] Failed to resolve hostname cdn.test: Name or service not known
-[in#0 @ 0x561a61d42000] Error opening input: Input/output error
-Error opening input file https://cdn.test/v.m3u8.
-Error opening input files: Input/output error
