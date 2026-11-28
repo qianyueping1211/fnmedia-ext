@@ -6,7 +6,7 @@ import json
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 from starlette.requests import Request
 
@@ -676,12 +676,20 @@ class VodLineFolderTests(unittest.IsolatedAsyncioTestCase):
         b = brief()
         async def slow_bind(*args, **kwargs):
             await asyncio.sleep(0.05)
+        # custom: 首次查询未绑定、之后（等待绑定后）都返回已绑定；不用定长列表，
+        # 避免实现多查一次就 StopIteration。后台绑定用真实 Task，测试结束必等完。
+        seen = {"n": 0}
+        def get_title(_guid):
+            seen["n"] += 1
+            return None if seen["n"] == 1 else b
+        bind_task = asyncio.ensure_future(slow_bind())
+        self.addAsyncCleanup(asyncio.gather, bind_task, return_exceptions=True)
         with patch.object(appmod, "store") as store_mock, \
                 patch.object(appmod.chart_cache, "is_chart_guid", return_value=True), \
                 patch.object(appmod, "start_resolve_chart", return_value=None), \
-                patch.object(appmod, "_chart_resolving", {"chart-og": slow_bind()}), \
+                patch.object(appmod, "_chart_resolving", {"chart-og": bind_task}), \
                 patch.object(appmod, "chart_card", return_value={"title": "测试"}):
-            store_mock.get_title_by_guid.side_effect = [None, b]
+            store_mock.get_title_by_guid.side_effect = get_title
             store_mock.target_lines.return_value = [target("lzi::lzm3u8")]
             response = await appmod._vod_line_folder(
                 "chart-og", {}, clientmod.Client(kind="web"))
@@ -986,7 +994,7 @@ class VodLineFolderTests(unittest.IsolatedAsyncioTestCase):
                     "files": [{"guid": "file1", "can_play": 1}],
                     "video_streams": [{"media_guid": "media1"}],
                     "audio_streams": [], "subtitle_streams": []}), \
-                patch.object(appmod, "_warm_playlist", new=AsyncMock()):
+                patch.object(appmod, "_warm_playlist", new=Mock()):
             response = await appmod.stream_list_post(request)
         data = json.loads(response.body)["data"]
         self.assertEqual(response.status_code, 200)
@@ -1009,7 +1017,7 @@ class VodLineFolderTests(unittest.IsolatedAsyncioTestCase):
                     "files": [{"guid": "file1", "can_play": 1}],
                     "video_streams": [{"media_guid": "media1"}],
                     "audio_streams": [], "subtitle_streams": []}), \
-                patch.object(appmod, "_warm_playlist", new=AsyncMock()):
+                patch.object(appmod, "_warm_playlist", new=Mock()):
             response = await appmod.stream_list(line_guid, Request(
                 {"type": "http", "method": "GET", "path": "/v/api/v1/stream/list/x",
                  "query_string": b"", "headers": [], "app": appmod.app}))
@@ -1031,7 +1039,7 @@ class VodLineFolderTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(appmod, "_line_choices", return_value=[target(), target("lzi::lzm3u8")]), \
                 patch.object(appmod, "_guess_wrapper", return_value=("HLS", True)), \
                 patch.object(appmod, "_warm_preset_lines"), \
-                patch.object(appmod, "_warm_playlist", new=AsyncMock()):
+                patch.object(appmod, "_warm_playlist", new=Mock()):
             response = await appmod.play_play(request)
         data = json.loads(response.body)["data"]
         self.assertIn("line=baofeng%3A%3Abfzym3u8", data["play_link"])

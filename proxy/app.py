@@ -1772,9 +1772,66 @@ def _local_play_identity(guid,request):
     return ('TV' if kind=='tv' else 'Movie',title,str(year)),sn,en,resume_ts
 
 
+def _short(value) -> str:
+    """日志用短摘要：只留前 8 位，不记录完整 guid/凭据/URL。"""
+    value = str(value or "")
+    return value[:8] if value else "-"
+
+
+def explicit_online_selection(guid: str, options: dict | None) -> str:
+    """custom: 请求是否代表用户显式选择了在线线路；返回原因（空串=否）。
+
+    只认能确定来自「选线」的信号，不把所有 media_guid 一刀切当成手动选择：
+    - 固定线路卡 guid（fnmedia-line-item/season/folder）；
+    - 请求带的 line 是本片已知在线线路；
+    - bitrate 落在本插件的线路编码区间且对应本片在线线路（播放器线路菜单）；
+    - media/video guid 编码了具体线路（固定线路身份）。
+    基础默认线 guid（线路为空）可能只是客户端带回的旧预览选择，不算手动选择。
+    """
+    if _parse_line_item_guid(guid) or _parse_line_season_guid(guid) or _parse_line_folder_guid(guid):
+        return "fixed_line_guid"
+    if not isinstance(options, dict):
+        return ""
+    og = store.online_guid_by_media(guid) if hasattr(store, "online_guid_by_media") else None
+    ep = store.get_episode(guid)
+    og = (ep or {}).get("online_guid") or og or guid
+    brief = store.get_title_by_guid(og) or {}
+    names = list((brief.get("lines") or {}).keys())
+    line = str(options.get("line") or "")
+    if line and line in names:
+        return "line"
+    if options.get("bitrate") and names and _line_of_bitrate(options.get("bitrate"), names):
+        return "line_bitrate"
+    for key in ("media_guid", "video_guid"):
+        encoded = store.media_guid_line(str(options.get(key) or ""))
+        if encoded:
+            return key + "_line"
+    return ""
+
+
+def _log_play_shape(stage: str, guid: str, options: dict | None, request: Request,
+                    *, line: str = "", origin: str = "") -> None:
+    """custom: 播放请求形状诊断（只记字段是否存在与短摘要，不记 token/URL/签名）。"""
+    try:
+        opts = options if isinstance(options, dict) else {}
+        keys = ",".join(sorted(k for k, v in opts.items() if v not in (None, "", 0)))
+        _log.info("play-shape stage=%s client=%s guid=%s keys=[%s] media=%s line=%s "
+                  "explicit=%s origin=%s",
+                  stage, _client_of(request).kind, _short(guid), keys,
+                  _short(opts.get("media_guid")), line or "-",
+                  explicit_online_selection(guid, opts) or "-", origin or "-")
+    except Exception:  # noqa: BLE001
+        pass
+
+
 async def _try_local_playback(guid: str,request: Request,*,options=None):
     credential=fnusers.token_from_request(request)
     if not credential:return None
+    # custom: 用户显式选了在线线路时，本地优先绝不接管（只接管未指定来源的初始播放）。
+    reason=explicit_online_selection(guid,options)
+    if reason:
+        _log.info('local-play skip guid=%s reason=explicit_online:%s',_short(guid),reason)
+        return None
     identity=_local_play_identity(guid,request)
     if identity is None:return None
     key,sn,en,resume_ts=identity
@@ -2935,10 +2992,25 @@ def _vod_line_card(brief: dict, line: str, index: int, parent: str) -> dict:
 
 
 def _vod_pansou_card(brief: dict, index: int, parent: str) -> dict | None:
-    """二级线路墙网盘高清卡的 lite 安全兜底：公开构建恒无网盘线，返回 None。
+    """二级线路墙末尾的网盘高清卡（公开契约层）。
 
-    完整版的真实实现（构造 PanSou 虚拟线路卡）在下方网盘私有特性段内覆盖。"""
-    return None
+    custom: 契约与能力分离——卡片形状、固定线路 guid、集数由公开层生成；真正的
+    搜索/转存由私有 PanSou 模块提供。私有模块缺失时 _pansou_available() 恒为
+    False，本函数返回 None，真实界面不会出现网盘卡。"""
+    if not _pansou_available():
+        return None
+    row = _vod_line_card(brief, PANSOU_LINE, index, parent)
+    og = brief["guid"]
+    if inj.is_tv(brief):
+        try:
+            count = len(store.tv_episode_guids(og, regular_only=True))
+        except TypeError:
+            count = len(store.tv_episode_guids(og))
+        row["number_of_episodes"] = count
+    row["title"] = f"{PANSOU_LABEL}｜{brief.get('title', '')}"
+    row["overview"] = ("来源：PanSou 网盘（手动线路）\n点击后搜索并转存原画，不参与自动竞速、"
+                       "不作为默认线路。\n\n" + (brief.get("overview") or ""))
+    return row
 
 
 # PanSou 虚拟手动线不在 store：其 media/video guid 是 ep_media_guid 哈希，既不带
@@ -3009,7 +3081,10 @@ def _fixed_media_target(mg: str, request: Request | None = None) -> dict | None:
         brief = {"guid": og, "title": "", "type_name": "电影"}
     # PanSou/小雅是虚拟手动线（不在 store），构造专用 target，不解析、不测速。
     if _is_pansou_line_name(line):
-        target = _pansou_manual_target(index)
+        # custom: 线路身份来自固定线路 guid 本身；公开构建的 target 桩为空时也要保留，
+        # 否则流容器退回基础 media guid，网盘卡会被当成自动竞速（公开契约）。
+        target = dict(_pansou_manual_target(index) or {})
+        target["line"] = target.get("line") or line
     elif _is_xiaoya_line_name(line):
         if not _xiaoya_available():
             return None
@@ -3854,6 +3929,19 @@ async def resource_state(guid: str, request: Request):
         'revision':revision}},headers={'Cache-Control':'no-store'})
 
 
+@app.get("/v/api/v1/tag/list")
+async def guard_native_tag_list(request: Request):
+    """custom（公开版补齐）：二级线路文件夹的筛选条本地返回空集。
+
+    官方后端不认识 fnmedia-line-folder guid，透传会返回异常结构，TV/盒子整页
+    「加载失败」。其它 parent_guid 原样透传官方。"""
+    parent = request.query_params.get("parent_guid", "")
+    if _parse_line_folder_guid(parent):
+        return JSONResponse({"code": 0, "msg": "", "data": {
+            "genres": [], "tags": [], "countries": [], "years": [], "list": []}})
+    return await forward_upstream(request)
+
+
 @app.get("/v/api/v1/season/list/{guid}")
 async def season_list_route(guid: str, request: Request):
     # TVBox 二级线路文件夹（fnmedia-line-folder:...）：它是「按线路聚合」的目录，
@@ -4184,6 +4272,7 @@ def _apply_ios_relay_metadata(sl: dict, brief: dict, target: dict = None,
 
 async def _stream_list_impl(guid: str, request: Request):
     native=await _try_local_playback(guid,request)
+    _log_play_shape("stream/list", guid, None, request, origin="local" if native is not None else "online")
     if native is not None:
         return JSONResponse({"code":0,"msg":"","data":native["streamData"]},headers={"Cache-Control":"no-store"})
     # A synthetic CMS season has no official-backend media identity. Reuse its
@@ -4841,6 +4930,7 @@ async def play_info(request: Request):
         if _fd is not None:
             return _fd
     native=await _try_local_playback(guid,request,options=body)
+    _log_play_shape("play/info", guid, body, request, origin="local" if native is not None else "online")
     if native is not None:
         return JSONResponse({"code":0,"msg":"","data":native["playData"]},headers={"Cache-Control":"no-store"})
     season = store.get_season(guid)
@@ -6935,6 +7025,7 @@ async def play_play(request: Request):
         chosen_line = base_target.get("line")
     elif len(choices) > 1:
         chosen_line = _line_of_bitrate(body.get("bitrate"), [t["line"] for t in choices])
+    _log_play_shape("play/play", mg, body, request, line=chosen_line or "", origin="online")
     # 二级线路海报墙的固定网盘卡属于用户明确点选：直接登记手切意图并 arm，
     # 否则会被下方“网盘永不作跨片默认”的 user_pick 守卫拦截。
     if base_target.get("_fixed_line") and chosen_line == PANSOU_LINE:

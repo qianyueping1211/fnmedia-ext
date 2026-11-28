@@ -315,6 +315,24 @@ class Store:
                 getattr(self, name).update(getattr(scratch, name))
             self._dirty = True
 
+    def media_guid_line(self, mg: str) -> Optional[str]:
+        """custom: media/video guid 中编码的线路名；基础（默认线）guid 返回 ''，未知 None。"""
+        self._ensure_index()
+        ref = self._media_index.get(mg or "")
+        if not ref:
+            return None
+        try:
+            meta = json.loads(ref[2:])
+        except Exception:
+            return None
+        eg = meta.get("ep")
+        # 基础 guid（不带线路）在索引里登记为默认线路，这里按 guid 本身区分。
+        if eg and mg in (ep_media_guid(eg, ""), ep_video_guid(eg, "")):
+            return ""
+        if not eg and meta.get("og") and mg in (media_guid(meta["og"]), video_guid(meta["og"])):
+            return ""
+        return str(meta.get("line") or "")
+
     def resolve_media_guid(self, mg: str) -> Optional[dict]:
         """media/video guid -> 可播放目标（含 url/line/index）。"""
         self._ensure_index()

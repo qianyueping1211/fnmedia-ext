@@ -223,6 +223,66 @@ class LocalPlaybackTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('media_guid',sent)
         self.assertEqual(json.loads(await req.body())['media_guid'],cms_media)
 
+    # ---- custom: 显式在线选择 vs 本地优先（评审 §3.1 必测用例） ----
+    def _local_hit(self):
+        return any(c[1]=='/v/api/v1/search/list' for c in self.calls)
+
+    async def test_initial_play_with_local_copy_selects_local(self):
+        req=self.request(body={'item_guid':self.episodes[0]})
+        data=json.loads((await app.play_info(req)).body)['data']
+        self.assertEqual(data['video_guid'],self.video)
+
+    async def test_fixed_cms_line_card_never_selects_local(self):
+        eg=self.episodes[0];line='cms::a'
+        guid=app._line_item_guid(self.b['guid'],line,0)
+        self.assertEqual(app.explicit_online_selection(guid,{}),'fixed_line_guid')
+        self.assertIsNone(await app._try_local_playback(guid,self.request(body={'item_guid':guid})))
+        self.assertFalse(self._local_hit())
+
+    async def test_quality_menu_cms_bitrate_never_selects_local(self):
+        bitrate=app._line_bitrate('cms::a')
+        body={'item_guid':self.episodes[0],'bitrate':bitrate}
+        self.assertEqual(app.explicit_online_selection(self.episodes[0],body),'line_bitrate')
+        self.assertIsNone(await app._try_local_playback(self.episodes[0],self.request(body=body),options=body))
+        self.assertFalse(self._local_hit())
+
+    async def test_explicit_line_name_never_selects_local(self):
+        body={'item_guid':self.episodes[0],'line':'cms::a'}
+        self.assertIsNone(await app._try_local_playback(self.episodes[0],self.request(body=body),options=body))
+        self.assertFalse(self._local_hit())
+
+    async def test_line_encoded_media_guid_never_selects_local(self):
+        mg=sm.ep_media_guid(self.episodes[0],'cms::a')
+        body={'item_guid':self.episodes[0],'media_guid':mg}
+        self.assertEqual(app.explicit_online_selection(self.episodes[0],body),'media_guid_line')
+        self.assertIsNone(await app._try_local_playback(self.episodes[0],self.request(body=body),options=body))
+
+    async def test_base_media_guid_is_not_a_manual_selection(self):
+        body={'item_guid':self.episodes[0],'media_guid':sm.ep_media_guid(self.episodes[0])}
+        self.assertEqual(app.explicit_online_selection(self.episodes[0],body),'')
+
+    async def test_unknown_or_native_bitrate_is_not_a_manual_selection(self):
+        for br in (0,8_000_000,'bad'):
+            self.assertEqual(app.explicit_online_selection(self.episodes[0],{'bitrate':br}),'')
+
+    async def test_local_missing_current_episode_keeps_online_episode(self):
+        # 本地只有第 1、3 集；第 2 集请求不得被本地第 1/3 集替代。
+        req=self.request(body={'item_guid':self.episodes[1]})
+        data=json.loads((await app.play_info(req)).body)['data']
+        self.assertNotEqual(data.get('video_guid'),self.video)
+
+    async def test_local_same_title_but_different_year_is_rejected(self):
+        self.rows=[{'guid':self.title,'title':self.b['title'],'type':'TV','release_date':'2025'}]
+        req=self.request(body={'item_guid':self.episodes[0]})
+        data=json.loads((await app.play_info(req)).body)['data']
+        self.assertNotEqual(data.get('video_guid'),self.video)
+
+    async def test_local_same_title_but_different_type_is_rejected(self):
+        self.rows=[{'guid':self.title,'title':self.b['title'],'type':'Movie','release_date':'2026'}]
+        req=self.request(body={'item_guid':self.episodes[0]})
+        data=json.loads((await app.play_info(req)).body)['data']
+        self.assertNotEqual(data.get('video_guid'),self.video)
+
     async def test_continue_watching_has_one_native_card_for_confirmed_local_match(self):
         native={'guid':self.native_eps[1],'type':'Episode','tv_title':self.b['title'],'release_date':'2026','ts':77}
         online={'guid':self.episodes[0],'_show':self.b['guid'],'_updated_at':1}
