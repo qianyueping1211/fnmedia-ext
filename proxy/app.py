@@ -8412,7 +8412,65 @@ def _line_key_match(want: str, got: str) -> bool:
 
 
 def _pick_episode(mg: str, request: Request) -> dict | None:
-    return _enabled_target(_pick_episode_unfiltered(mg, request), request)
+    return _ios_direct_sibling(
+        _enabled_target(_pick_episode_unfiltered(mg, request), request), request)
+
+
+def _line_provider(line) -> str:
+    return str(line or "").split("::", 1)[0]
+
+
+def _ios_direct_sibling(picked, request):
+    """custom: iOS 自动起播时，分享页线路换成同资源站的 m3u8 直链线（零网络开销）。
+
+    iOS 走 relay（ffmpeg 转封装），播放/分享页地址（如量子 /share/<id>）解析不出媒体地址，
+    只能起播时再换线；但 play/info、stream 已按原线给出时长/大小，换线后与实际文件不一致，
+    iOS 播放器收到数据即退出。同站 m3u8 线是同一片源的直链版本，从选线开始就用它，
+    元数据、播放地址、relay 任务全程一致。手动选线（带 line 且无 auto=1）与固定线路卡不改。"""
+    if not picked or picked.get("t4") or picked.get("pan") or picked.get("_fixed_line") \
+            or picked.get("_pansou_manual") or picked.get("_xiaoya_manual"):
+        return picked
+    try:
+        if _client_of(request).kind != clientmod.IOS:
+            return picked
+        qp = request.query_params
+        if qp.get("line") and qp.get("auto") != "1" and qp.get("af") != "1":
+            return picked
+    except Exception:  # noqa: BLE001
+        return picked
+    if not _relay_page_url(picked.get("url")):
+        return picked
+    prov = _line_provider(picked.get("line"))
+    if not prov:
+        return picked
+    try:
+        cands = _episode_candidates(picked)
+    except Exception:  # noqa: BLE001
+        return picked
+    for c in cands:
+        if c.get("line") == picked.get("line") or _line_provider(c.get("line")) != prov:
+            continue
+        url = str(c.get("url") or "")
+        if _relay_page_url(url) or not (c.get("m3u8") or _RELAY_MEDIA_RE.search(url)):
+            continue
+        if not sourcechoice.line_enabled(c.get("line")) or _line_is_bad(c):
+            continue
+        key = (picked.get("online_guid"), picked.get("line"), int(picked.get("index", 0) or 0))
+        if key not in _IOS_SIBLING_LOGGED:
+            _IOS_SIBLING_LOGGED.add(key)
+            if len(_IOS_SIBLING_LOGGED) > 2000:
+                _IOS_SIBLING_LOGGED.clear()
+            _log.info("iOS 起播改用同站直链线 %s -> %s 《%s》", picked.get("line"),
+                      c.get("line"), picked.get("title") or "")
+        out = dict(c)
+        for k in ("ep_guid", "kind", "online_guid"):
+            if picked.get(k) and not out.get(k):
+                out[k] = picked[k]
+        return out
+    return picked
+
+
+_IOS_SIBLING_LOGGED: set = set()
 
 
 def _enabled_target(picked, request):

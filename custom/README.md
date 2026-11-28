@@ -155,5 +155,8 @@ PYTHON=.venv/bin/python custom/rebase-upstream.sh
    - `_find_playable` 改为最多 4 路并发探测，但仍按优先级取第一条可用（不是测速竞速）；
    - `sourcehealth`：连接级失败（DNS/拒连/连接超时）连续 2 次即熔断 3 分钟（普通失败仍是 5 次）。
      这会影响网页端竞速候选排序（死源沉底，不排除）。
+   - iOS 自动起播选线时，默认线若是分享/播放页且同资源站有 m3u8 直链线（如 `lzi::liangzi` →
+     `lzi::lzm3u8`），从 play/info、stream 起就用直链线（`_ios_direct_sibling`），避免元数据与
+     实际文件不一致导致 iOS 收到数据即退出；只影响 iOS，Web/TV 与固定线路卡不变。
    手动选线（无 auto/af）不换线，行为与上游一致。测试：`tests/test_ios_relay_failover.py`、
    `tests/test_ios_relay_prefilter.py`。

@@ -300,5 +300,57 @@ class SessionRebindTests(Base):
         self.assertEqual(sessions[("u", "OTHER")], ("x" * 32, "oldg"))
 
 
+LZM3U8 = {"online_guid": "og", "line": "lzi::lzm3u8", "index": 0,
+          "url": "https://v.cdnlz28.com/20261101/abc/index.m3u8", "m3u8": True}
+
+
+def web_req(query):
+    return Request({"type": "http", "method": "GET", "path": "/x", "query_string": query.encode(),
+                    "headers": [(b"user-agent", b"Mozilla/5.0 (Windows NT 10.0)")],
+                    "app": app.app, "state": {}})
+
+
+class DirectSiblingTests(Base):
+    def run_pick(self, picked, request, cands):
+        with patch.object(app, "_episode_candidates", return_value=cands), \
+                patch.object(app.sourcechoice, "line_enabled", return_value=True):
+            return app._ios_direct_sibling(dict(picked), request)
+
+    def test_ios_auto_share_line_uses_same_source_m3u8(self):
+        got = self.run_pick(SHARE, req("line=lzi%3A%3Aliangzi&index=0&auto=1"),
+                            [dict(SHARE), dict(GOOD), dict(LZM3U8)])
+        self.assertEqual(got["line"], "lzi::lzm3u8")
+
+    def test_ios_without_line_param_also_uses_sibling(self):
+        got = self.run_pick(SHARE, req(""), [dict(SHARE), dict(LZM3U8)])
+        self.assertEqual(got["line"], "lzi::lzm3u8")
+
+    def test_other_source_m3u8_is_not_used(self):
+        got = self.run_pick(SHARE, req("auto=1"), [dict(SHARE), dict(GOOD)])
+        self.assertEqual(got["line"], SHARE["line"])
+
+    def test_manual_line_is_respected(self):
+        got = self.run_pick(SHARE, req("line=lzi%3A%3Aliangzi&index=0"),
+                            [dict(SHARE), dict(LZM3U8)])
+        self.assertEqual(got["line"], SHARE["line"])
+
+    def test_web_client_is_unchanged(self):
+        got = self.run_pick(SHARE, web_req("auto=1"), [dict(SHARE), dict(LZM3U8)])
+        self.assertEqual(got["line"], SHARE["line"])
+
+    def test_fixed_line_card_is_unchanged(self):
+        got = self.run_pick(dict(SHARE, _fixed_line=True), req(""), [dict(SHARE), dict(LZM3U8)])
+        self.assertEqual(got["line"], SHARE["line"])
+
+    def test_direct_default_line_is_unchanged(self):
+        got = self.run_pick(GOOD, req("auto=1"), [dict(GOOD), dict(LZM3U8)])
+        self.assertEqual(got["line"], GOOD["line"])
+
+    def test_bad_sibling_is_skipped(self):
+        app._mark_line_bad(LZM3U8)
+        got = self.run_pick(SHARE, req("auto=1"), [dict(SHARE), dict(LZM3U8)])
+        self.assertEqual(got["line"], SHARE["line"])
+
+
 if __name__ == "__main__":
     unittest.main()
