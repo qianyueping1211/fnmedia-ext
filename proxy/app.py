@@ -8555,8 +8555,8 @@ def _ios_direct_sibling(picked, request):
             or picked.get("_pansou_manual") or picked.get("_xiaoya_manual"):
         return picked
     try:
-        if _client_of(request).kind != clientmod.IOS:
-            return picked
+        # custom（custom.16 起）：不再限 iOS。网页端同样会在量子分享页上卡 45～60 秒
+        # （抓取重试）后才换线，首页海报直接点播放常因此报“播放失败”。
         qp = request.query_params
         if qp.get("line") and qp.get("auto") != "1" and qp.get("af") != "1":
             return picked
@@ -8584,7 +8584,7 @@ def _ios_direct_sibling(picked, request):
             _IOS_SIBLING_LOGGED.add(key)
             if len(_IOS_SIBLING_LOGGED) > 2000:
                 _IOS_SIBLING_LOGGED.clear()
-            _log.info("iOS 起播改用同站直链线 %s -> %s 《%s》", picked.get("line"),
+            _log.info("起播改用同站直链线 %s -> %s 《%s》", picked.get("line"),
                       c.get("line"), picked.get("title") or "")
         out = dict(c)
         for k in ("ep_guid", "kind", "online_guid"):
@@ -9276,6 +9276,10 @@ async def _probe_latency(cand: dict, request: Request,
                 return None
             # 小雅/AList 对“目录或不存在文件”回 200 + JSON 错误（假活），判死
             if "json" in ctype or body[:1] in (b"{", b"["):
+                return None
+            # custom: 未能解析的播放/分享页回 200 + HTML 网页，也不是媒体（量子 /share/<id>），
+            # 否则竞速会选中它，随后抓清单要卡 45～60 秒才失败换线。
+            if "html" in ctype or body.lstrip()[:1] == b"<":
                 return None
             return time.time() - t0
 

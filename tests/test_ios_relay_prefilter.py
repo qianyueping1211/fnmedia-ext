@@ -334,8 +334,14 @@ class DirectSiblingTests(Base):
                             [dict(SHARE), dict(LZM3U8)])
         self.assertEqual(got["line"], SHARE["line"])
 
-    def test_web_client_is_unchanged(self):
-        got = self.run_pick(SHARE, web_req("auto=1"), [dict(SHARE), dict(LZM3U8)])
+    def test_web_auto_also_uses_sibling(self):
+        got = self.run_pick(SHARE, web_req("line=lzi%3A%3Aliangzi&index=0&auto=1"),
+                            [dict(SHARE), dict(LZM3U8)])
+        self.assertEqual(got["line"], "lzi::lzm3u8")
+
+    def test_web_manual_line_is_respected(self):
+        got = self.run_pick(SHARE, web_req("line=lzi%3A%3Aliangzi&index=0"),
+                            [dict(SHARE), dict(LZM3U8)])
         self.assertEqual(got["line"], SHARE["line"])
 
     def test_fixed_line_card_is_unchanged(self):
@@ -402,6 +408,32 @@ class PlayPlayLinkTests(Base):
         link = _json.dumps(data, ensure_ascii=False)
         self.assertIn("lzm3u8", link)
         self.assertNotIn("liangzi", link)
+
+
+class ProbeHtmlTests(Base):
+    async def test_share_page_html_is_not_alive(self):
+        class Resp:
+            status_code = 200
+            headers = {"content-type": "text/html; charset=utf-8"}
+
+            async def aread(self):
+                return b"<!DOCTYPE html><html>player</html>"
+
+            async def aclose(self):
+                pass
+
+        class Cli:
+            def build_request(self, *a, **k):
+                return None
+
+            async def send(self, *a, **k):
+                return Resp()
+
+        with patch.object(app, "_resolve_if_needed", new=AsyncMock(side_effect=lambda t, r: t)), \
+                patch.object(app, "src_client", return_value=Cli()), \
+                patch.object(app, "_self_or", side_effect=lambda c, r, u: c):
+            lat = await app._probe_latency(dict(SHARE, headers={}), req(""))
+        self.assertIsNone(lat)
 
 
 if __name__ == "__main__":
