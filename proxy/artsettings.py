@@ -48,15 +48,36 @@ def legacy():
     return data if isinstance(data,dict) else {}
 
 
-def migrate_legacy():
-    """上游 Key 为空时，把旧卡片里的 API 密钥迁入上游配置。返回是否迁移。"""
-    old=str(legacy().get('api_key') or '').strip()
-    if not _KEY_RE.fullmatch(old):return False
-    c=_config()
-    if str(c.get('tmdb_api_key') or '').strip():return False
+def _retire_legacy():
+    """旧文件完成使命后改名为 .migrated，并删除其中的令牌/密钥明文。"""
     try:
-        import config
-        config.config.save({'tmdb_api_key':old})
+        data=legacy()
+        target=_LEGACY.with_name(_LEGACY.name+'.migrated')
+        clean={k:v for k,v in data.items() if k not in ('token','api_key')}
+        clean['migrated']=True
+        target.write_text(json.dumps(clean,ensure_ascii=False),encoding='utf-8')
+        _LEGACY.unlink()
         return True
-    except Exception:
+    except OSError:
         return False
+
+
+def migrate_legacy():
+    """一次性迁移旧「虚拟媒体库 TMDb 设置」：
+
+    - 上游 Key 为空且旧文件有合法 API 密钥 → 写入上游配置；
+    - 无论是否迁移，旧文件随后改名为 .migrated 并清除令牌/密钥明文；
+    - 写入上游配置失败时保留旧文件，下次启动重试（幂等）。
+    返回 'migrated' | 'retired' | 'failed' | ''（无旧文件）。
+    """
+    if not _LEGACY.exists():return ''
+    old=str(legacy().get('api_key') or '').strip()
+    c=_config()
+    if _KEY_RE.fullmatch(old) and not str(c.get('tmdb_api_key') or '').strip():
+        try:
+            import config
+            config.config.save({'tmdb_api_key':old})
+        except Exception:
+            return 'failed'
+        return 'migrated' if _retire_legacy() else 'failed'
+    return 'retired' if _retire_legacy() else 'failed'

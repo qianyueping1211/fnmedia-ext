@@ -111,7 +111,7 @@ PYTHON=.venv/bin/python custom/rebase-upstream.sh
 | **本地飞牛影视资源优先播放**（同账号、同名同年、季集校验，缺集回退在线） | `localplay.py`、`nativeauth.py` |
 | 继续观看中本地条目与在线条目去重 | `app.py` `_dedupe_native_continue` |
 | 资源站停用后立刻从线路菜单/默认线/竞速中剔除；访问详情时按启用源重新核对 | `sourcechoice.py`、`schedule_visit_source_refresh` |
-| 自动起播每次对当前启用源重新竞速、失败按质量顺序回退（不复用冠军线记忆） | `app.py` `_serve_priority_episode` |
+| 网页自动起播（无显式 line）每次对当前启用源重新竞速、失败按质量顺序回退 | `app.py` `_serve_priority_episode` |
 | 热榜卡片「共几季 / 共几集」、`episode_number=0` 不再显示「第 0 集」 | `app.py` `chart_card`、`inject.py` |
 | 季播放按钮：有资源至少第 1 集、无资源置灰，季续播取本季最近观看集 | `inject.season_resume/season_play_info` |
 | 只读资源状态 `resource-state`、详情只读预览 `detail-preview` | `app.py` |
@@ -125,11 +125,9 @@ PYTHON=.venv/bin/python custom/rebase-upstream.sh
    `test_about_page_order_without_donation_card`）。上游若调整该卡片，rebase 时这里会冲突，保持删除即可。
 
 
-1. **播放基线偏离**：1.0.30 修改了 `tests/test_playback_baseline_242.py` 中
-   `test_app_default_line_does_not_start_race`（改为 `..._uses_race_then_quality_fallback`）。
-   也就是说，App/iOS 带 `line + auto=1` 起播时，本分支**会重新竞速**，而上游 v0.2.42 基线要求
-   沿用默认线不竞速。用上游原版该测试跑本分支会失败（502 ≠ 200）。这是 1.0.30 的
-   「每次起播重新测速」设计带来的，和你文档第 3 节写的红线不一致，需要你决定保留哪一种。
+1. **播放基线**：已恢复。`line + auto=1` 与手动 `line` 都按 v0.2.42 基线先用该线、不竞速；
+   本分支的「按启用源/质量优先级自动选源」只接管**无显式 line** 的网页自动起播。
+   `tests/test_playback_baseline_242.py` 与上游原版一致，不得再改测试期望。
 2. **一级卡片不再是「线路文件夹」**：本分支把 `_vod_directory_card` 改为直接返回影片卡
    （原实现改名为 `_legacy_vod_directory_card`，只在文件夹详情里使用）。上游 v1.0.0 起的
    「TVBox 式二级线路海报墙」在一级入口因此不出现。

@@ -1874,11 +1874,14 @@ async function clearCaches(targets){
   const labels={titles:"在线资源缓存（会重启服务）",charts:"热门榜单",catalog:"海量库",search:"搜索缓存",health:"源健康画像",artwork:"TMDB 剧照与元数据缓存"};
   const names=targets.map(t=>labels[t]||t).join("、");
   if(!confirm("确定清除："+names+" ？"))return;
-  const r=await jpost("/v/api/ext/cache/clear",{targets});
-  if(r.code===0){toast(r.msg||"已清除");
+  let r;
+  try{r=await jpost("/v/api/ext/cache/clear",{targets});}
+  catch(e){toast("清除失败："+e.message,"fail");return;}
+  finally{setTimeout(loadCacheStatus,600);}
+  const ms=(r.data&&r.data.elapsed_ms!=null)?"（"+r.data.elapsed_ms+" ms）":"";
+  if(r.code===0){toast((r.msg||"已清除")+ms);
     if((r.data||{}).restart)setTimeout(()=>location.reload(),1800);
-    else setTimeout(loadCacheStatus,600);
-  }else toast(r.msg||"清除失败","fail");
+  }else toast((r.msg||"清除失败")+ms,"fail");
 }
 function renderKw(){
   $("kwN").textContent="（共 "+KWS.length+" 个）";

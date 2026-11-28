@@ -47,20 +47,34 @@ class SharedSettingsTests(unittest.TestCase):
   with g,s,patch.object(episodeart,'_CLIENT',None):
    episodeart.start();self.assertTrue(episodeart.enabled())
 
- def test_legacy_key_migrates_once_and_only_into_empty_config(self):
+ def test_legacy_key_migrates_once_and_plaintext_is_removed(self):
   self.legacy.write_text(json.dumps({'token':'old-bearer','api_key':'b'*32,'proxy':'http://x:1'}))
   g,s,c=self.cfg()
-  with g,s:self.assertTrue(artsettings.migrate_legacy());self.assertFalse(artsettings.migrate_legacy())
+  with g,s:
+   self.assertEqual(artsettings.migrate_legacy(),'migrated')
+   self.assertEqual(artsettings.migrate_legacy(),'')
   self.assertEqual(c.saved,[{'tmdb_api_key':'b'*32}])
-  self.assertTrue(self.legacy.exists())
-  g,s,c=self.cfg(tmdb_api_key=KEY)
-  with g,s:self.assertFalse(artsettings.migrate_legacy())
-  self.assertEqual(c.saved,[])
+  self.assertFalse(self.legacy.exists())
+  retired=self.legacy.with_name(self.legacy.name+'.migrated').read_text()
+  self.assertNotIn('b'*32,retired);self.assertNotIn('old-bearer',retired)
 
- def test_legacy_token_only_is_not_migrated(self):
+ def test_existing_upstream_key_is_kept_and_legacy_file_retired(self):
+  self.legacy.write_text(json.dumps({'api_key':'b'*32}))
+  g,s,c=self.cfg(tmdb_api_key=KEY)
+  with g,s:self.assertEqual(artsettings.migrate_legacy(),'retired')
+  self.assertEqual(c.saved,[]);self.assertFalse(self.legacy.exists())
+
+ def test_failed_config_write_keeps_legacy_for_retry(self):
+  self.legacy.write_text(json.dumps({'api_key':'b'*32}))
+  g,_,c=self.cfg()
+  def boom(patch):raise OSError('disk')
+  with g,patch.object(cfgmod.config,'save',boom):self.assertEqual(artsettings.migrate_legacy(),'failed')
+  self.assertTrue(self.legacy.exists())
+
+ def test_legacy_token_only_is_retired_without_migrating(self):
   self.legacy.write_text(json.dumps({'token':'old-bearer'}))
   g,s,c=self.cfg()
-  with g,s:self.assertFalse(artsettings.migrate_legacy())
+  with g,s:self.assertEqual(artsettings.migrate_legacy(),'retired')
   self.assertEqual(c.saved,[])
 
 

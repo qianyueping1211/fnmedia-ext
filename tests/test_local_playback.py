@@ -258,3 +258,39 @@ class LocalPlaybackTests(unittest.IsolatedAsyncioTestCase):
 
 
 if __name__=='__main__':unittest.main()
+
+
+class LocalBindingCacheTests(unittest.IsolatedAsyncioTestCase):
+ """custom: 本地绑定缓存——同账号复用、不同账号隔离、失效立即清除。"""
+ async def asyncSetUp(self):
+  import localplay
+  self.lp=localplay;await localplay.stop()
+  self.calls=[];self.can_play=1
+ async def asyncTearDown(self):await self.lp.stop()
+ async def call(self,method,path,**kw):
+  self.calls.append(path)
+  if path=='/v/api/v1/search/list':return {'list':[{'guid':'a'*32,'type':'TV','title':'长征','first_air_date':'2026-01-01'}]}
+  if path.startswith('/v/api/v1/season/list/'):return [{'guid':'b'*32,'season_number':1}]
+  if path.startswith('/v/api/v1/episode/list/'):return [{'guid':'c'*32,'episode_number':2,'season_number':1}]
+  if path=='/v/api/v1/play/info':return {'video_guid':'d'*32,'media_guid':'e'*32,'item':{'guid':'c'*32,'can_play':self.can_play}}
+  if path.startswith('/v/api/v1/stream/list/'):return {'video_streams':[{'guid':'d'*32,'media_guid':'e'*32}]}
+ def searches(self):return sum(1 for p in self.calls if p in ('/v/api/v1/search/list',) or '/season/list/' in p or '/episode/list/' in p)
+ async def test_same_account_reuses_binding_without_searching_again(self):
+  ident=('TV','长征','2026')
+  for _ in range(3):self.assertIsNotNone(await self.lp.playback(ident,'tok-a',self.call,season=1,episode=2))
+  self.assertEqual(self.searches(),3)  # search + season + episode only once
+  self.assertEqual(self.calls.count('/v/api/v1/play/info'),3)
+  self.assertEqual(self.lp.native_identity({'guid':'a'*32},'tok-a'),ident)
+ async def test_accounts_do_not_share_bindings(self):
+  ident=('TV','长征','2026')
+  await self.lp.playback(ident,'tok-a',self.call,season=1,episode=2)
+  await self.lp.playback(ident,'tok-b',self.call,season=1,episode=2)
+  self.assertEqual(self.searches(),6)
+ async def test_invalid_local_file_drops_binding_immediately(self):
+  ident=('TV','长征','2026')
+  await self.lp.playback(ident,'tok-a',self.call,season=1,episode=2)
+  self.can_play=0
+  self.assertIsNone(await self.lp.playback(ident,'tok-a',self.call,season=1,episode=2))
+  self.can_play=1
+  self.assertIsNotNone(await self.lp.playback(ident,'tok-a',self.call,season=1,episode=2))
+  self.assertEqual(self.searches(),6)

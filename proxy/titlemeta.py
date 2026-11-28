@@ -159,6 +159,24 @@ def schedule(kind,title,year):
     return task
 
 
+async def cached_or_schedule(kind,title,year):
+    """只读本地缓存（内存 → SQLite）；未命中时后台查询并立即返回 None，不等待网络。"""
+    identity=key(kind,title,year)
+    if not identity or not episodeart.enabled():return None
+    found,data=cached(identity)
+    if found:return data
+    saved=await artcache.get(('title-detail-v1',identity))
+    if saved:
+        try:
+            data=json.loads(saved)
+            if data.get('identity')==list(identity) and isinstance(data.get('persons'),list):
+                episodeart._remember(_MEMORY,identity,data,86400,128)
+                return data
+        except (ValueError,AttributeError):pass
+    schedule(*identity)
+    return None
+
+
 async def resolve(kind,title,year):
     identity=key(kind,title,year)
     if not identity or not episodeart.enabled():return {}

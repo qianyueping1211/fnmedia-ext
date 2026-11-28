@@ -1253,10 +1253,15 @@ async def lifespan(app: FastAPI):
         limits=httpx.Limits(max_connections=32, max_keepalive_connections=16))
     # custom: 旧「虚拟媒体库 TMDb 设置」中的 API 密钥一次性迁入上游元数据配置。
     try:
-        if artsettings.migrate_legacy():
-            _log.info("[tmdb] legacy artwork key migrated to tmdb_api_key")
-    except Exception:  # noqa: BLE001
-        pass
+        _mig = artsettings.migrate_legacy()
+        if _mig == "migrated":
+            _log.info("[tmdb] legacy artwork key migrated to tmdb_api_key; old file retired")
+        elif _mig == "retired":
+            _log.info("[tmdb] legacy artwork settings retired (credentials removed)")
+        elif _mig == "failed":
+            _log.warning("[tmdb] legacy artwork settings migration failed; will retry next start")
+    except Exception as exc:  # noqa: BLE001
+        _log.warning("[tmdb] legacy artwork settings migration error: %s", type(exc).__name__)
     episodeart.start()
     await artcache.call("init")
     episodeart._EPOCH=artcache._generation
@@ -7637,8 +7642,9 @@ async def _custom_person_list(guid: str, request: Request):
     context=_metadata_context(guid)
     if context is None:return None
     _,kind,title,year,_=context
-    metadata=await titlemeta.resolve(kind,title,year)
-    if not metadata.get('persons'):return None
+    # 只读缓存：冷缓存时后台补齐，本次交给上游演员表兜底，绝不等待 TMDb。
+    metadata=await titlemeta.cached_or_schedule(kind,title,year)
+    if not metadata or not metadata.get('persons'):return None
     rows=[dict(row,profile_path=inj._poster(row.get('profile_path',''))) for row in metadata.get('persons',[])]
     try:body=await request.json()
     except (ValueError,TypeError):body={}
@@ -10091,7 +10097,9 @@ async def hls_preset(mg: str, request: Request):
     _explicit_all = targets
     # 自动起播标记：stream 302 / play_link 会带 auto=1（即使同时带默认 line）。
     _auto_start = request.query_params.get("auto") == "1"
-    if not explicit_line or _auto_start:
+    # custom: 只有无显式 line 的网页自动起播按本分支启用源/质量顺序取首条；
+    # line + auto=1 回到 v0.2.42 基线（冠军线或客户端带来的默认线）。
+    if not explicit_line:
         ordered = _episode_candidates(picked)
         targets = ordered[:1]
         _explicit_all = targets
@@ -10100,7 +10108,7 @@ async def hls_preset(mg: str, request: Request):
             # 四端统一“起播瞬间走本片最快线”：单变体优先选海报预热/竞速冠军线
             # （已预建清单→秒播）；无冠军时回落到 302 给的默认线。仍只输出单变体，
             # 避免 iOS/TV 串行预取所有变体。
-            _fast = targets[0]["line"] if targets else None
+            _fast = remembered_fast_line(picked)
             _sel = None
             if _fast:
                 _sel = next((t for t in targets if t.get("line") == _fast
@@ -10449,7 +10457,9 @@ async def _hls_main_impl(mg: str, request: Request):
     # 带来默认 line + auto=1 时直接用该线，不再为每条候选等待 gather 完成。
     auto_play = request.query_params.get("auto") == "1" and not explicit_line
     request.state._play_mg = mg  # 供探测复用播放列表构建、填充缓存
-    if (not explicit_line or request.query_params.get("auto") == "1") and not picked.get("pan"):
+    # custom: 本分支的按启用源/质量优先级自动选源只接管「无显式 line」的网页自动起播；
+    # App/iOS 的 line + auto=1 与手动 line 保持 v0.2.42 基线（先用该线，不竞速）。
+    if not explicit_line and not picked.get("pan"):
         return await _serve_priority_episode(mg, picked, request)
 
 
@@ -11497,8 +11507,12 @@ def _cache_sizes() -> dict:
     # custom: TMDB 单集剧照 / 背景 / 演员缓存（state/episode-art-cache.sqlite）。
     try:
         ap = artcache._PATH
-        out["artwork"] = {"bytes": ap.stat().st_size if ap.exists() else 0,
-                          "label": "TMDB 剧照与元数据缓存"}
+        size = 0
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            part = ap.with_name(ap.name + suffix)
+            if part.exists():
+                size += part.stat().st_size
+        out["artwork"] = {"bytes": size, "label": "TMDB 剧照与元数据缓存"}
     except Exception:
         out["artwork"] = {"bytes": 0, "label": "TMDB 剧照与元数据缓存"}
     return out
@@ -11519,15 +11533,20 @@ async def ext_cache_clear(request: Request):
         targets = ["search", "charts", "catalog", "titles"]
     targets = {str(t) for t in targets}
     done, need_restart = [], False
+    failed: list[dict] = []  # custom: 明确返回失败项，不再静默报成功
+    _started = time.monotonic()
     if "search" in targets:
         _search_cache.clear(); _AGG_CACHE.clear(); done.append("search")
         _VISIT_SOURCE_RECENT.clear()  # custom: 访问时启用源核对的短时结果
     if "artwork" in targets:
         # custom: 只清剧照/元数据缓存，保留 TMDB 设置与播放记录，不重启。
         try:
-            await episodeart.clear_cache(); done.append("artwork")
-        except OSError:
-            pass
+            await asyncio.wait_for(episodeart.clear_cache(), timeout=15)
+            done.append("artwork")
+        except asyncio.TimeoutError:
+            failed.append({"target": "artwork", "reason": "清理超时（数据库可能被占用）"})
+        except Exception as exc:  # noqa: BLE001
+            failed.append({"target": "artwork", "reason": str(exc) or type(exc).__name__})
     if "charts" in targets:
         try:
             chart_cache.reset(); done.append("charts")
@@ -11563,8 +11582,16 @@ async def ext_cache_clear(request: Request):
             os.system("systemctl restart fnmedia-ext >/dev/null 2>&1 &")
 
         threading.Thread(target=_clear_titles_restart, daemon=True).start()
-    return {"code": 0, "data": {"cleared": done, "restart": need_restart},
-            "msg": "已清除：" + "、".join({"artwork": "TMDB 剧照与元数据"}.get(x, x) for x in done) + ("，服务重启中" if need_restart else "")}
+    _names = {"artwork": "TMDB 剧照与元数据"}
+    msg = ("已清除：" + "、".join(_names.get(x, x) for x in done)) if done else "未清除任何缓存"
+    if failed:
+        msg += "；失败：" + "、".join(f'{_names.get(f["target"], f["target"])}（{f["reason"]}）' for f in failed)
+    if need_restart:
+        msg += "，服务重启中"
+    return {"code": 1 if failed else 0,
+            "data": {"cleared": done, "failed": failed, "restart": need_restart,
+                     "elapsed_ms": int((time.monotonic() - _started) * 1000)},
+            "msg": msg}
 
 
 def _schedule_takeover_disable() -> None:

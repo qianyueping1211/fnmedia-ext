@@ -63,6 +63,10 @@ class TitleMetadataTests(unittest.IsolatedAsyncioTestCase):
   req._body=b'{}'
   episodeart._CLIENT=httpx.AsyncClient(transport=httpx.MockTransport(self.handler))
   with patch.object(app.store,'get_title_by_guid',return_value=None),patch.object(app.store,'get_episode',return_value=None),patch.object(app.store,'get_season',return_value=None),patch.object(app.chart_cache,'is_chart_guid',return_value=True),patch.object(app.chart_cache,'get_guid',return_value=meta):
+   # 冷缓存：不等待 TMDb，交给上游兜底，同时后台补齐。
+   self.assertIsNone(await app._custom_person_list(meta['guid'],req))
+   self.assertTrue(titlemeta._PENDING)
+   await asyncio.gather(*list(titlemeta._PENDING.values()))
    result=await app.person_list(meta['guid'],req)
   data=json.loads(result.body)['data'];self.assertEqual(data['total'],2)
   self.assertEqual(data['list'][0]['job'],'Director');self.assertTrue(data['list'][1]['profile_path'].startswith('/online/'))

@@ -10,6 +10,11 @@ import time
 from collections import OrderedDict
 
 _CACHE=OrderedDict()
+# (scope, identity, season, episode) -> (expires, target guid | None, title guid)。
+# 只缓存 GUID：不缓存凭据和播放响应；按账号隔离；本地失效时立即删除。
+_TARGETS=OrderedDict()
+POSITIVE_TTL=600
+NEGATIVE_TTL=30
 _PENDING={}
 _ALIASES=OrderedDict()
 _LOOP=None
@@ -63,7 +68,7 @@ async def _title(identity,credential,call):
             if len(matches)==1:result=next(iter(matches))
             # IDs only; never cache a user's playback payload or credentials.
             if data is not None:
-                _CACHE[key]=(time.monotonic()+(30 if result else 5),result)
+                _CACHE[key]=(time.monotonic()+(POSITIVE_TTL if result else NEGATIVE_TTL),result)
                 _CACHE.move_to_end(key)
                 while len(_CACHE)>256:_CACHE.popitem(last=False)
             return result
@@ -99,34 +104,47 @@ async def playback(identity,credential,call,*,season=None,episode=None,options=N
     loop=asyncio.get_running_loop()
     if loop is not _LOOP:
         _LOOP=loop;_GATE=asyncio.Semaphore(2)
+    scope=hashlib.sha256(credential.encode()).hexdigest()
+    bkey=(scope,tuple(identity),season,episode)
+    def forget():
+        _TARGETS.pop(bkey,None)
+        _CACHE.pop((scope,tuple(identity)),None)
+    async def resolve_target():
+        cached=_TARGETS.get(bkey)
+        if cached and cached[0]>time.monotonic():
+            _TARGETS.move_to_end(bkey)
+            return cached[1],cached[2]
+        title_guid=await _title(identity,credential,call)
+        target=await _target(title_guid,season,episode,call) if title_guid else None
+        _TARGETS[bkey]=(time.monotonic()+(POSITIVE_TTL if target else NEGATIVE_TTL),target,title_guid)
+        _TARGETS.move_to_end(bkey)
+        while len(_TARGETS)>512:_TARGETS.popitem(last=False)
+        return target,title_guid
     async def run():
         async with _GATE:
-            title_guid=await _title(identity,credential,call)
-            if not title_guid:return None
-            target=await _target(title_guid,season,episode,call)
+            target,title_guid=await resolve_target()
             if not target:return None
             info=await call('POST','/v/api/v1/play/info',body=dict(options or {},item_guid=target))
-            if not isinstance(info,dict) or not _guid(info.get('video_guid')):return None
+            if not isinstance(info,dict) or not _guid(info.get('video_guid')):return forget()
             item=info.get('item') or {}
-            if not isinstance(item,dict) or item.get('can_play')==0 or item.get('play_error'):return None
+            if not isinstance(item,dict) or item.get('can_play')==0 or item.get('play_error'):return forget()
             selected=item.get('guid') or info.get('guid') or target
-            if not _guid(selected):return None
-            if episode is not None and selected!=target:return None
+            if not _guid(selected):return forget()
+            if episode is not None and selected!=target:return forget()
             streams=await call('GET','/v/api/v1/stream/list/'+selected)
-            if not isinstance(streams,dict):return None
+            if not isinstance(streams,dict):return forget()
             videos=[v for v in streams.get('video_streams',[]) if isinstance(v,dict)
                     and v.get('ext1') not in (-1,-2)
                     and _guid(v.get('media_guid'))
                     and (v.get('guid')==info['video_guid'] or v.get('media_guid')==info.get('media_guid'))]
-            if not videos:return None
+            if not videos:return forget()
             media_guid=videos[0]['media_guid']
-            if info.get('media_guid') and info['media_guid']!=media_guid:return None
+            if info.get('media_guid') and info['media_guid']!=media_guid:return forget()
             # Web onPlay requires media_guid even if this backend version only
             # returned the video selector. Resolve it from the verified stream.
             info=dict(info,media_guid=media_guid)
             if not _guid(info.get('guid')):info['guid']=selected
-            scope=hashlib.sha256(credential.encode()).hexdigest()
-            for guid in (title_guid,selected):
+            for guid in {title_guid,target,selected}-{None}:
                 _ALIASES[(scope,guid)]=identity
                 _ALIASES.move_to_end((scope,guid))
             while len(_ALIASES)>512:_ALIASES.popitem(last=False)
@@ -139,4 +157,4 @@ async def stop():
     tasks=list(_PENDING.values())
     for task in tasks:task.cancel()
     await asyncio.gather(*tasks,return_exceptions=True)
-    _PENDING.clear();_CACHE.clear();_ALIASES.clear()
+    _PENDING.clear();_CACHE.clear();_ALIASES.clear();_TARGETS.clear()

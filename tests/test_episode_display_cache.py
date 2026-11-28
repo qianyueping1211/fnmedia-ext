@@ -132,6 +132,15 @@ class CacheTests(unittest.IsolatedAsyncioTestCase):
   self.assertEqual(r['data']['cleared'],['artwork']);self.assertFalse(r['data']['restart'])
   clear.assert_awaited_once()
   self.assertEqual((await asyncio.sleep(0)),None)
+ async def test_artwork_clear_failure_is_reported_not_swallowed(self):
+  with patch.object(episodeart,'clear_cache',new=AsyncMock(side_effect=OSError('database is locked'))):
+   async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app.app),base_url='http://fixture.test') as c:
+    r=(await c.post('/v/api/ext/cache/clear',json={'targets':['search','artwork']})).json()
+  self.assertEqual(r['code'],1)
+  self.assertEqual(r['data']['cleared'],['search'])
+  self.assertEqual(r['data']['failed'],[{'target':'artwork','reason':'database is locked'}])
+  self.assertIsInstance(r['data']['elapsed_ms'],int)
+  self.assertIn('database is locked',r['msg'])
  def test_old_tmdb_artwork_settings_routes_are_gone(self):
   paths={getattr(r,'path','') for r in app.app.routes}
   self.assertFalse({p for p in paths if p.startswith('/v/api/ext/tmdb-artwork')})
