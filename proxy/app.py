@@ -1251,6 +1251,12 @@ async def lifespan(app: FastAPI):
         timeout=httpx.Timeout(connect=8.0, read=15.0, write=10.0, pool=5.0),
         trust_env=False, follow_redirects=True,
         limits=httpx.Limits(max_connections=32, max_keepalive_connections=16))
+    # custom: 旧「虚拟媒体库 TMDb 设置」中的 API 密钥一次性迁入上游元数据配置。
+    try:
+        if artsettings.migrate_legacy():
+            _log.info("[tmdb] legacy artwork key migrated to tmdb_api_key")
+    except Exception:  # noqa: BLE001
+        pass
     episodeart.start()
     await artcache.call("init")
     episodeart._EPOCH=artcache._generation
@@ -11488,6 +11494,13 @@ def _cache_sizes() -> dict:
                          "label": "源健康画像"}
     except Exception:
         out["health"] = {"entries": 0, "label": "源健康画像"}
+    # custom: TMDB 单集剧照 / 背景 / 演员缓存（state/episode-art-cache.sqlite）。
+    try:
+        ap = artcache._PATH
+        out["artwork"] = {"bytes": ap.stat().st_size if ap.exists() else 0,
+                          "label": "TMDB 剧照与元数据缓存"}
+    except Exception:
+        out["artwork"] = {"bytes": 0, "label": "TMDB 剧照与元数据缓存"}
     return out
 
 
@@ -11508,6 +11521,13 @@ async def ext_cache_clear(request: Request):
     done, need_restart = [], False
     if "search" in targets:
         _search_cache.clear(); _AGG_CACHE.clear(); done.append("search")
+        _VISIT_SOURCE_RECENT.clear()  # custom: 访问时启用源核对的短时结果
+    if "artwork" in targets:
+        # custom: 只清剧照/元数据缓存，保留 TMDB 设置与播放记录，不重启。
+        try:
+            await episodeart.clear_cache(); done.append("artwork")
+        except OSError:
+            pass
     if "charts" in targets:
         try:
             chart_cache.reset(); done.append("charts")
@@ -11544,7 +11564,7 @@ async def ext_cache_clear(request: Request):
 
         threading.Thread(target=_clear_titles_restart, daemon=True).start()
     return {"code": 0, "data": {"cleared": done, "restart": need_restart},
-            "msg": "已清除：" + "、".join(done) + ("，服务重启中" if need_restart else "")}
+            "msg": "已清除：" + "、".join({"artwork": "TMDB 剧照与元数据"}.get(x, x) for x in done) + ("，服务重启中" if need_restart else "")}
 
 
 def _schedule_takeover_disable() -> None:
@@ -11581,60 +11601,6 @@ async def ext_takeover_disable(request: Request):
                              "msg": f"调度关闭接管失败：{exc}"},
                             status_code=503)
     return {"ok": True, "accepted": True, "restore": "app_center"}
-
-
-_ARTWORK_CSRF_TOKEN=secrets.token_urlsafe(32)
-
-
-def _artwork_settings_error(request: Request):
-    user=fnusers.resolve(request)
-    if user.get('known') and not user.get('is_admin'):return '需要管理员账号'
-    proof=secrets.compare_digest(request.headers.get('x-fnmedia-artwork-csrf',''),_ARTWORK_CSRF_TOKEN)
-    if request.method=='POST' and not proof:return '管理页校验已失效，请重新打开管理页'
-    origin=request.headers.get('origin')
-    if not origin:return ''
-    source=urllib.parse.urlsplit(origin)
-    if source.netloc==request.url.netloc:return ''
-    # fnOS nginx uses $host, dropping the browser's non-default desktop port.
-    # Accept that port difference only with the proof issued in this admin page.
-    if proof and source.scheme in ('http','https') and source.hostname==request.url.hostname:return ''
-    return '管理页来源不匹配，请从插件管理入口重新打开'
-
-
-@app.get("/v/api/ext/tmdb-artwork")
-async def ext_artwork_settings(request: Request):
-    error=_artwork_settings_error(request)
-    if error:return JSONResponse({'code':403,'msg':error},status_code=403)
-    return JSONResponse({'code':0,'data':artsettings.public()},headers={'Cache-Control':'no-store'})
-
-
-@app.post("/v/api/ext/tmdb-artwork")
-async def ext_save_artwork_settings(request: Request):
-    error=_artwork_settings_error(request)
-    if error:return JSONResponse({'code':403,'msg':error},status_code=403)
-    try:
-        data=artsettings.save(await request.json())
-        await episodeart.reload_settings()
-    except ValueError as exc:return JSONResponse({'code':400,'msg':str(exc)},status_code=400)
-    return JSONResponse({'code':0,'data':data,'msg':'已保存，立即生效。'},headers={'Cache-Control':'no-store'})
-
-
-@app.post("/v/api/ext/tmdb-artwork/test")
-async def ext_test_artwork_settings(request: Request):
-    error=_artwork_settings_error(request)
-    if error:return JSONResponse({'code':403,'msg':error},status_code=403)
-    try:result=await episodeart.test_settings(artsettings.merged(await request.json()))
-    except ValueError as exc:return JSONResponse({'code':400,'msg':str(exc)},status_code=400)
-    return JSONResponse({'code':0 if result['ok'] else 400,'msg':result['message']},headers={'Cache-Control':'no-store'})
-
-
-@app.post("/v/api/ext/tmdb-artwork/cache/clear")
-async def ext_clear_artwork_cache(request: Request):
-    error=_artwork_settings_error(request)
-    if error:return JSONResponse({'code':403,'msg':error},status_code=403)
-    try:await episodeart.clear_cache()
-    except OSError:return JSONResponse({'code':500,'msg':'缓存清理失败，请检查本地数据目录权限'},status_code=500)
-    return JSONResponse({'code':0,'msg':'剧照缓存已清除；刷新影视页面后重新获取。设置和播放记录已保留。'},headers={'Cache-Control':'no-store'})
 
 
 @app.get("/v/api/ext/status")
@@ -12058,7 +12024,7 @@ async def ext_set_config(request: Request):
         except Exception:
             pass
     # custom: 共用的 TMDB Key/代理变化时，剧照与元数据客户端立即重建。
-    if {"tmdb_api_key", "tmdb_enabled", "source_proxy"} & set(patch):
+    if {"tmdb_api_key", "tmdb_enabled", "source_proxy", "update_proxy"} & set(patch):
         try:
             await episodeart.reload_settings()
         except Exception:  # noqa: BLE001
@@ -12796,7 +12762,7 @@ async def ext_adfilter_replace_rules(request: Request):
 async def admin_page():
     from admin_ui import ADMIN_HTML
     return Response(
-        ADMIN_HTML.replace('__FNMEDIA_ARTWORK_CSRF__',_ARTWORK_CSRF_TOKEN),
+        ADMIN_HTML,
         media_type="text/html; charset=utf-8",
         headers={"Cache-Control": "no-store, no-cache, must-revalidate",
                  "Pragma": "no-cache", "Expires": "0"})

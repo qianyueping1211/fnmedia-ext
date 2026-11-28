@@ -121,12 +121,20 @@ class CacheTests(unittest.IsolatedAsyncioTestCase):
    response=await app.episode_list_route(season,req)
   self.assertEqual(response.headers['X-Fnmedia-Online-Season'],season)
   self.assertIn(b'/episode-still-thumb/',response.body);prepare.assert_called_once()
- async def test_clear_endpoint_uses_existing_admin_protection(self):
-  with patch.object(app.fnusers,'resolve',return_value={'known':False}),patch.object(episodeart,'clear_cache',new=AsyncMock()) as clear:
+ async def test_artwork_cache_is_cleared_from_upstream_cache_manager(self):
+  with patch.object(episodeart,'clear_cache',new=AsyncMock()) as clear:
    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app.app),base_url='http://fixture.test') as c:
-    self.assertEqual((await c.post('/v/api/ext/tmdb-artwork/cache/clear',json={})).status_code,403)
-    response=await c.post('/v/api/ext/tmdb-artwork/cache/clear',json={},headers={'X-Fnmedia-Artwork-Csrf':app._ARTWORK_CSRF_TOKEN})
-    self.assertEqual(response.json()['code'],0);clear.assert_awaited_once()
+    sizes=(await c.get('/v/api/ext/cache')).json()['data']
+    self.assertIn('artwork',sizes)
+    r=(await c.post('/v/api/ext/cache/clear',json={'targets':['search']})).json()
+    clear.assert_not_awaited()
+    r=(await c.post('/v/api/ext/cache/clear',json={'targets':['artwork']})).json()
+  self.assertEqual(r['data']['cleared'],['artwork']);self.assertFalse(r['data']['restart'])
+  clear.assert_awaited_once()
+  self.assertEqual((await asyncio.sleep(0)),None)
+ def test_old_tmdb_artwork_settings_routes_are_gone(self):
+  paths={getattr(r,'path','') for r in app.app.routes}
+  self.assertFalse({p for p in paths if p.startswith('/v/api/ext/tmdb-artwork')})
 
 class DisplayTests(unittest.TestCase):
  def test_current_native_modules_patch_once_and_unknown_version_fails_open(self):

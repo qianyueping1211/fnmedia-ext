@@ -111,12 +111,6 @@ label.field{display:block;margin:12px 0}label.field>span{display:block;color:var
 .btn:disabled,button:disabled{opacity:.45;cursor:not-allowed;background:var(--raised);color:var(--muted);border-color:var(--line);transform:none}
 button.primary:disabled{background:var(--accent);color:#fff;opacity:.45}
 .btn-row{display:flex;gap:12px;align-items:center;margin:12px 0;flex-wrap:wrap}
-/* custom: TMDb 剧照设置卡 */
-#tmdbArtworkCard{--art-control-height:32px}
-.tmdb-setting-title{flex-wrap:nowrap!important;gap:12px!important}
-.tmdb-mark{display:block;height:20px;width:auto;max-width:calc(100% - 5em - 12px);object-fit:contain;flex-shrink:0}
-#artSave,#artTest,#artClear{height:var(--art-control-height);min-height:var(--art-control-height);padding-top:0;padding-bottom:0}
-@media(max-width:700px){#tmdbArtworkCard{--art-control-height:36px}}
 label.btn,label.btn-sm{display:inline-flex;align-items:center;justify-content:center;gap:8px;border:1px solid var(--border);
   background:var(--card);color:var(--secondary);border-radius:9px;padding:8px 16px;min-height:36px;font-size:13px;cursor:pointer;white-space:nowrap;font-family:inherit}
 label.btn-sm{padding:6px 12px;min-height:32px;font-size:12px;border-radius:8px}
@@ -414,27 +408,6 @@ pre.log{max-height:240px;overflow:auto;background:#211f1b;color:#e9e4dc;border-r
     <section class="page" id="page-library">
       <h2 class="page-title">虚拟媒体库</h2>
       <p class="page-desc">插件在飞牛影视媒体库中虚拟出的内容。热门榜单与海量片库各自独立开关；每张库卡可单独「置顶」。</p>
-
-      <div class="card" id="tmdbArtworkCard">
-        <div class="card-title tmdb-setting-title"><img class="tmdb-mark" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHhtbG5zOnhsaW5rPSJodHRwOi8vd3d3LnczLm9yZy8xOTk5L3hsaW5rIiB2aWV3Qm94PSIwIDAgMjczLjQyIDM1LjUyIj48ZGVmcz48c3R5bGU+LmNscy0xe2ZpbGw6dXJsKCNsaW5lYXItZ3JhZGllbnQpO308L3N0eWxlPjxsaW5lYXJHcmFkaWVudCBpZD0ibGluZWFyLWdyYWRpZW50IiB5MT0iMTcuNzYiIHgyPSIyNzMuNDIiIHkyPSIxNy43NiIgZ3JhZGllbnRVbml0cz0idXNlclNwYWNlT25Vc2UiPjxzdG9wIG9mZnNldD0iMCIgc3RvcC1jb2xvcj0iIzkwY2VhMSIvPjxzdG9wIG9mZnNldD0iMC41NiIgc3RvcC1jb2xvcj0iIzNjYmVjOSIvPjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iIzAwYjNlNSIvPjwvbGluZWFyR3JhZGllbnQ+PC9kZWZzPjx0aXRsZT5Bc3NldCAzPC90aXRsZT48ZyBpZD0iTGF5ZXJfMiIgZGF0YS1uYW1lPSJMYXllciAyIj48ZyBpZD0iTGF5ZXJfMS0yIiBkYXRhLW5hbWU9IkxheWVyIDEiPjxwYXRoIGNsYXNzPSJjbHMtMSIgZD0iTTE5MS44NSwzNS4zN2g2My45QTE3LjY3LDE3LjY3LDAsMCwwLDI3My40MiwxNy43aDBBMTcuNjcsMTcuNjcsMCwwLDAsMjU1Ljc1LDBoLTYzLjlBMTcuNjcsMTcuNjcsMCwwLDAsMTc0LjE4LDE3LjdoMEExNy42NywxNy42NywwLDAsMCwxOTEuODUsMzUuMzdaTTEwLjEsMzUuNDJoNy44VjYuOTJIMjhWMEgwdjYuOUgxMC4xWm0yOC4xLDBINDZWOC4yNWguMUw1NS4wNSwzNS40aDZMNzAuMyw4LjI1aC4xVjM1LjRoNy44VjBINjYuNDVsLTguMiwyMy4xaC0uMUw1MCwwSDM4LjJaTTg5LjE0LjEyaDExLjdhMzMuNTYsMzMuNTYsMCwwLDEsOC4wOCwxLDE4LjUyLDE4LjUyLDAsMCwxLDYuNjcsMy4wOCwxNS4wOSwxNS4wOSwwLDAsMSw0LjUzLDUuNTIsMTguNSwxOC41LDAsMCwxLDEuNjcsOC4yNSwxNi45MSwxNi45MSwwLDAsMS0xLjYyLDcuNTgsMTYuMywxNi4zLDAsMCwxLTQuMzgsNS41LDE5LjI0LDE5LjI0LDAsMCwxLTYuMzUsMy4zNywyNC41MywyNC41MywwLDAsMS03LjU1LDEuMTVIODkuMTRabTcuOCwyOC4yaDRhMjEuNjYsMjEuNjYsMCwwLDAsNS0uNTVBMTAuNTgsMTAuNTgsMCwwLDAsMTEwLDI2YTguNzMsOC43MywwLDAsMCwyLjY4LTMuMzUsMTEuOSwxMS45LDAsMCwwLDEtNS4wOCw5Ljg3LDkuODcsMCwwLDAtMS00LjUyLDkuMTcsOS4xNywwLDAsMC0yLjYzLTMuMThBMTEuNjEsMTEuNjEsMCwwLDAsMTA2LjIyLDhhMTcuMDYsMTcuMDYsMCwwLDAtNC42OC0uNjNoLTQuNlpNMTMzLjA5LjEyaDEzLjJhMzIuODcsMzIuODcsMCwwLDEsNC42My4zMywxMi42NiwxMi42NiwwLDAsMSw0LjE3LDEuMyw3Ljk0LDcuOTQsMCwwLDEsMywyLjcyLDguMzQsOC4zNCwwLDAsMSwxLjE1LDQuNjUsNy40OCw3LjQ4LDAsMCwxLTEuNjcsNSw5LjEzLDkuMTMsMCwwLDEtNC40MywyLjgyVjE3YTEwLjI4LDEwLjI4LDAsMCwxLDMuMTgsMSw4LjUxLDguNTEsMCwwLDEsMi40NSwxLjg1LDcuNzksNy43OSwwLDAsMSwxLjU3LDIuNjIsOS4xNiw5LjE2LDAsMCwxLC41NSwzLjIsOC41Miw4LjUyLDAsMCwxLTEuMiw0LjY4LDkuMzIsOS4zMiwwLDAsMS0zLjEsM0ExMy4zOCwxMy4zOCwwLDAsMSwxNTIuMzIsMzVhMjIuNSwyMi41LDAsMCwxLTQuNzMuNWgtMTQuNVptNy44LDE0LjE1aDUuNjVhNy42NSw3LjY1LDAsMCwwLDEuNzgtLjIsNC43OCw0Ljc4LDAsMCwwLDEuNTctLjY1LDMuNDMsMy40MywwLDAsMCwxLjEzLTEuMiwzLjYzLDMuNjMsMCwwLDAsLjQyLTEuOEEzLjMsMy4zLDAsMCwwLDE1MSw4LjZhMy40MiwzLjQyLDAsMCwwLTEuMjMtMS4xM0E2LjA3LDYuMDcsMCwwLDAsMTQ4LDYuOWE5LjksOS45LDAsMCwwLTEuODUtLjE4aC01LjNabTAsMTQuNjVoN2E4LjI3LDguMjcsMCwwLDAsMS44My0uMiw0LjY3LDQuNjcsMCwwLDAsMS42Ny0uNywzLjkzLDMuOTMsMCwwLDAsMS4yMy0xLjMsMy44LDMuOCwwLDAsMCwuNDctMS45NSwzLjE2LDMuMTYsMCwwLDAtLjYyLTIsNCw0LDAsMCwwLTEuNTgtMS4xOCw4LjIzLDguMjMsMCwwLDAtMi0uNTUsMTUuMTIsMTUuMTIsMCwwLDAtMi4wNS0uMTVoLTUuOVoiLz48L2c+PC9nPjwvc3ZnPg==" alt="TMDb"/></div>
-        <p class="card-sub">用于电影背景图、剧集单集剧照、简介与演职人员信息获取及本地缓存，若无接口数据使用资源库信息兜底。</p>
-        <label class="field"><span>代理地址</span>
-          <input id="artProxy" type="text" autocomplete="off" placeholder="如 http://127.0.0.1:7893；留空直连"/>
-        </label>
-        <label class="field"><span>API 读访问令牌</span>
-          <input id="artToken" type="text" autocomplete="new-password" spellcheck="false" placeholder="填写 TMDb API 读访问令牌"/>
-        </label>
-        <label class="field"><span>API 密钥</span>
-          <input id="artKey" type="text" autocomplete="new-password" spellcheck="false" placeholder="填写 TMDb API 密钥"/>
-        </label>
-        <div class="hint">代理不可用时尝试直连，令牌与密钥填写任意一项即可，优先使用令牌；均留空时沿用「关于」页的 TMDB API Key。</div>
-        <div class="hint" id="artStatus" role="status">正在读取设置…</div>
-        <div class="btn-row">
-          <button class="primary small" id="artSave" onclick="saveArtworkSettings()">保存设置</button>
-          <button class="small" id="artTest" onclick="testArtworkSettings()">接口测试</button>
-          <button class="small" id="artClear" onclick="clearArtworkCache()">缓存清除</button>
-        </div>
-      </div>
 
       <div class="card">
         <div class="card-title">热门资源</div>
@@ -766,34 +739,6 @@ pre.log{max-height:240px;overflow:auto;background:#211f1b;color:#e9e4dc;border-r
     <!-- ============ 关于与更新 ============ -->
     <section class="page" id="page-about">
       <h2 class="page-title">关于与更新</h2>
-      <div class="card" id="donateCard" style="text-align:center">
-        <div class="card-title" style="justify-content:center">支持项目</div>
-        <p class="card-sub" style="max-width:560px;margin:0 auto 12px">
-          本扩展<b>开源、免费、无广告</b>，所有功能都利用业余时间开发维护。
-          如果它让你的飞牛影视更好用，你的一份打赏就是对作者最大的鼓励，
-          也会让后续适配新设备、维护资源解析更有动力
-        </p>
-        <div style="display:flex;flex-wrap:wrap;gap:20px;justify-content:center;align-items:flex-start">
-          <div style="display:inline-flex;flex-direction:column;align-items:center;gap:8px">
-            <div style="padding:10px;border:1px solid var(--line);border-radius:12px;background:#fff;display:flex;align-items:center;justify-content:center;height:260px">
-              <img src="/v/ext/alipay-qr" alt="支付宝打赏码"
-                   style="width:200px;height:240px;object-fit:contain;display:block;border-radius:6px"
-                   onerror="this.style.display='none'"/>
-            </div>
-            <div class="muted sm" style="font-weight:600">支付宝扫码打赏</div>
-          </div>
-          <div style="display:inline-flex;flex-direction:column;align-items:center;gap:8px">
-            <div style="padding:10px;border:1px solid var(--line);border-radius:12px;background:#fff;display:flex;align-items:center;justify-content:center;height:260px">
-              <img src="/v/ext/wechat-qr" alt="微信赞赏码"
-                   style="width:176px;height:240px;object-fit:contain;display:block;border-radius:6px"
-                   onerror="this.style.display='none'"/>
-            </div>
-            <div class="muted sm" style="font-weight:600">微信扫码赞赏</div>
-          </div>
-        </div>
-        <div class="muted sm" style="margin-top:8px">金额随意，感谢支持</div>
-      </div>
-
       <div class="card">
         <div class="card-title">fnmedia-ext · 飞牛影视在线扩展</div>
         <p class="card-sub">在原生搜索 / 媒体库注入在线影视并直接调用飞牛原生播放器播放。</p>
@@ -919,7 +864,6 @@ const FEAT_DDUO=false,FEAT_ADULT=false;
 function toast(m,kind){const t=$("toast");t.textContent=m;t.className="show "+(kind==="fail"?"fail":"ok");
   clearTimeout(window._tt);window._tt=setTimeout(()=>t.className="",2200);}
 function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));}
-const ARTWORK_CSRF="__FNMEDIA_ARTWORK_CSRF__";
 async function jget(p,headers){const r=await fetch(p,{headers:headers||{}});if(!r.ok)throw new Error(p+" "+r.status);return r.json();}
 async function jpost(p,b,headers){const r=await fetch(p,{method:"POST",headers:{"Content-Type":"application/json",...(headers||{})},
   body:JSON.stringify(b||{})});return r.json();}
@@ -953,7 +897,6 @@ async function switchPage(page){
   if(page!=="overview")stopLivePoll();
   if(page==="overview"){renderOverview();startLivePoll();}
   if(page==="library"){
-    loadArtworkSettings();
     Promise.all([loadLibs(),loadAccounts()]).then(()=>{
       renderLibrary();renderLibManage();renderAcl();
       if($("libPlacement")){
@@ -1292,38 +1235,6 @@ function renderOverview(){
 }
 
 /* ---------- 虚拟媒体库 ---------- */
-function artworkSentence(value){const text=String(value||"").trim();return !text||/[。！？!?…]$/.test(text)?text:text+"。";}
-function artworkBody(){return {proxy:$("artProxy").value.trim(),token:$("artToken").value.trim(),api_key:$("artKey").value.trim()};}
-function fillArtworkSettings(data){
-  $("artProxy").value=data.proxy||"";$("artToken").value=data.token||"";$("artKey").value=data.api_key||"";
-  $("artStatus").textContent=data.configured?"已配置，凭据以掩码显示。":(data.shared_key?"未单独配置，正在沿用「关于」页的 TMDB API Key。":"尚未配置，使用原影视缩略图。");
-}
-async function loadArtworkSettings(){
-  $("artSave").disabled=true;$("artTest").disabled=true;$("artClear").disabled=true;
-  try{const r=await jget("/v/api/ext/tmdb-artwork",{"X-Fnmedia-Artwork-Csrf":ARTWORK_CSRF});if(r.code!==0)throw new Error(r.msg||"读取失败");fillArtworkSettings(r.data);
-    $("artSave").disabled=false;$("artTest").disabled=false;$("artClear").disabled=false;
-  }catch(e){$("artStatus").textContent=artworkSentence("读取失败："+e.message);}
-}
-async function artworkAction(test){
-  $("artSave").disabled=true;$("artTest").disabled=true;$("artClear").disabled=true;
-  $("artStatus").textContent=test?"正在测试当前填写的接口设置…":"正在保存…";
-  try{
-    const r=await jpost("/v/api/ext/tmdb-artwork"+(test?"/test":""),artworkBody(),{"X-Fnmedia-Artwork-Csrf":ARTWORK_CSRF});
-    if(r.code!==0)throw new Error(r.msg||"操作失败");
-    if(!test)fillArtworkSettings(r.data);
-    $("artStatus").textContent=artworkSentence((r.msg||"").replace(/[。！？!?]+$/,"")+(test?"；本次测试未保存设置":""));
-  }catch(e){$("artStatus").textContent=artworkSentence(e.message);}
-  finally{$("artSave").disabled=false;$("artTest").disabled=false;$("artClear").disabled=false;}
-}
-function saveArtworkSettings(){return artworkAction(false);}
-function testArtworkSettings(){return artworkAction(true);}
-async function clearArtworkCache(){
-  ["artSave","artTest","artClear"].forEach(id=>$(id).disabled=true);
-  $("artStatus").textContent="正在清理剧照缓存…";
-  try{const r=await jpost("/v/api/ext/tmdb-artwork/cache/clear",{},{"X-Fnmedia-Artwork-Csrf":ARTWORK_CSRF});if(r.code!==0)throw new Error(r.msg||"清理失败");$("artStatus").textContent=artworkSentence(r.msg);}
-  catch(e){$("artStatus").textContent=artworkSentence(e.message);}
-  finally{["artSave","artTest","artClear"].forEach(id=>$(id).disabled=false);}
-}
 let LIBS=[];
 let LIBMETA={placement:"front",order:[],anchor:""};
 let LOCALLIBS=[];
@@ -1950,6 +1861,7 @@ async function loadCacheStatus(){
       ["catalog","海量库分类/分页",d.catalog&&(d.catalog.routes+" 路由 · "+d.catalog.pages+" 分页"),"下次浏览重建"],
       ["search","搜索结果内存缓存",d.search&&(d.search.entries+" 条"),"即时清空不重启"],
       ["health","源健康画像",d.health&&(d.health.entries+" 源"),"清空后重新画像"],
+      ["artwork","TMDB 剧照与元数据",d.artwork&&fmtB(d.artwork.bytes),"不影响设置与播放记录"],
     ];
     box.innerHTML=items.map(([k,label,val,note])=>`<div class="cache-item">
       <div class="cn">${label}</div><div class="cv">${val||"-"}<br><span style="opacity:.7">${note}</span></div>
@@ -1957,7 +1869,7 @@ async function loadCacheStatus(){
   }catch(e){box.innerHTML='<div class="muted sm">读取失败</div>';}
 }
 async function clearCaches(targets){
-  const labels={titles:"在线资源缓存（会重启服务）",charts:"热门榜单",catalog:"海量库",search:"搜索缓存",health:"源健康画像"};
+  const labels={titles:"在线资源缓存（会重启服务）",charts:"热门榜单",catalog:"海量库",search:"搜索缓存",health:"源健康画像",artwork:"TMDB 剧照与元数据缓存"};
   const names=targets.map(t=>labels[t]||t).join("、");
   if(!confirm("确定清除："+names+" ？"))return;
   const r=await jpost("/v/api/ext/cache/clear",{targets});

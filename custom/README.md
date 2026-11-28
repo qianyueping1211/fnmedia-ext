@@ -76,10 +76,11 @@ PYTHON=.venv/bin/python custom/rebase-upstream.sh
 
 | 你的功能 | 上游对应实现（版本） | 合并处理 |
 |---|---|---|
-| TMDb 电影/剧集简介、评分、类型、背景图 | `proxy/tmdb.py` + `proxy/douban.py`：豆瓣为主、TMDB 补图与兜底，仅热门/海量八库（1.2 系列） | 两套并存；本分支 TMDb 设置为空时**自动沿用上游「关于」页的 TMDB API Key 与资源站代理** |
+| TMDb 电影/剧集简介、评分、类型、背景图 | `proxy/tmdb.py` + `proxy/douban.py`：豆瓣为主、TMDB 补图与兜底，仅热门/海量八库（1.2 系列） | 两套并存；本分支已**取消独立 TMDb 设置卡**，剧照/背景/演员统一读取上游「影视元数据（豆瓣 + TMDB）」的开关、API Key 和资源站代理 |
 | 演职人员列表 `person/list` | 上游同名路由，豆瓣/TMDB 演员表前 12 人 | 本分支（TMDb credits/aggregate credits，带人物详情 guid）优先，无数据回退上游 |
 | 继续观看横版图 | 上游 `inject._backdrop`：TMDB backdrop 或竖海报中心裁 16:9（`posterbadge.landscape`） | 剧集优先本分支单集剧照，其次上游 backdrop，再次上游裁切 |
-| TMDb 设置入口 | 上游「关于」页：启用开关 + 豆瓣开关 + API Key + 测试 | 本分支卡片保留（代理/读访问令牌/掩码/缓存清除），两处共用 Key |
+| TMDb 设置入口 | 上游「关于」页：启用开关 + 豆瓣开关 + API Key + 测试 | 采用上游；旧卡片中的 API 密钥启动时自动迁入上游配置（上游 Key 为空时），读访问令牌不再使用 |
+| 缓存管理 | 上游「数据与维护 → 运行缓存管理」 | 本分支剧照/元数据 SQLite 缓存并入该卡片（「TMDB 剧照与元数据」一项），清除不重启、不影响设置与播放记录 |
 | 播放记录保存影片/集上下文 | 上游历史快照 `snapshot`（1.0.1-beta.2 精准续播） | 两者都写入：快照 + 本分支 title/year/season/episode 字段 |
 | 热榜冷片首次进入无资源、需刷新 | 上游 1.0.1-beta.2：冷片 genres 修正、约 1 秒自动刷出线路；`fast_soft_timeout` + 后台全源兜底 | 本分支「首批严格匹配先展示、慢源继续收集」接在上游快源绑定流程上 |
 | Web 季卡不显示集数 / 选集入口 | 上游 season/list 对 Web 补 `can_play=1` 与真实集数 | 合并：Web 端本季无可播集时改为置灰（`can_play=0`） |
@@ -90,7 +91,7 @@ PYTHON=.venv/bin/python custom/rebase-upstream.sh
 |---|---|
 | TMDb **单集剧照**（片名+年份+季+集严格匹配），缩略图/高清两档，缓存就绪后卡片自动替换 | `episodeart.py`、`/online/episode-still*`、`/v/api/ext/episode-art/ready` |
 | 有界 SQLite 剧照/元数据缓存、独立磁盘线程、清缓存 generation 隔离 | `artcache.py` |
-| TMDb 读访问令牌（Bearer）、独立代理 + 失败退避 + 直连回退、凭据 20%/60%/20% 掩码、CSRF 与 fnOS 反代端口兼容 | `artsettings.py`、`app.py` `/v/api/ext/tmdb-artwork*` |
+| 剧照请求代理失败退避 + 直连回退（代理取自上游资源站代理） | `episodeart.py` |
 | 演员详情页 `person/{guid}`、`person/item/list` | `titlemeta.py` |
 | 「第X季」/末尾数字的 TMDb 季名回退匹配（季号 + 播出年份双校验） | `tmdbseries.py` |
 | 简介 HTML 标签 / `&nbsp;` / 连续空白清洗（PC 与手机端） | `displaytext.py`、`client.py` |
@@ -106,6 +107,10 @@ PYTHON=.venv/bin/python custom/rebase-upstream.sh
 | 原生 Web 页适配：默认数字选集、背景裁切、2 秒超时单次重试、路由切换取消旧请求（fail-open） | `webdisplay.py` |
 
 ## 4. 已知偏离与风险（迁移时请重点看）
+
+0. 本分支移除了「关于与更新」页的「支持项目」打赏卡片（相应修改了上游测试
+   `test_about_page_order_without_donation_card`）。上游若调整该卡片，rebase 时这里会冲突，保持删除即可。
+
 
 1. **播放基线偏离**：1.0.30 修改了 `tests/test_playback_baseline_242.py` 中
    `test_app_default_line_does_not_start_race`（改为 `..._uses_race_then_quality_fallback`）。

@@ -119,16 +119,16 @@ class AdminUiFeatureTests(unittest.TestCase):
                       'el.disabled=true'):
             self.assertIn(token, html)
 
-    def test_donation_card_is_first_in_about_page(self):
+    def test_about_page_order_without_donation_card(self):
+        # custom: 「支持项目」打赏卡已移除，其余顺序保持上游。
         html = admin_ui.ADMIN_HTML
         about = html[html.index('id="page-about"'):html.index('id="moreNav"')]
-        self.assertEqual(about.count('id="donateCard"'), 1)
-        donate = about.index('id="donateCard"')
+        self.assertNotIn('id="donateCard"', about)
+        self.assertNotIn('支持项目', about)
         project = about.index('fnmedia-ext · 飞牛影视在线扩展')
         update = about.index('id="updCard"')
         metadata = about.index('id="tmdbCard"')
         disclaimer = about.index('免责声明与版权声明')
-        self.assertLess(donate, project)
         self.assertLess(project, update)
         self.assertLess(update, metadata)
         self.assertLess(metadata, disclaimer)
