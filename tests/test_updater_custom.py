@@ -91,6 +91,21 @@ class StuckInstallRecoveryTests(unittest.TestCase):
         with patch.object(updater, "current_version", return_value="1.4.1-beta.1-custom.6"):
             self.assertFalse(updater.status()["update"]["ahead_of_release"])
 
+    def test_new_install_does_not_reuse_previous_target(self):
+        """回归：上次目标 custom.9 已装好，开始装 custom.10 的瞬间不能被判成“已更新到 9”。"""
+        self.state.update(status="done", updated_version="1.4.1-beta.1-custom.9",
+                          info={"version": "1.4.1-beta.1-custom.10", "update_available": True,
+                                "asset": "https://x/a.fpk", "asset_name": "a.fpk"})
+        import asyncio
+        with patch.object(updater, "current_version", return_value="1.4.1-beta.1-custom.9"), \
+                patch.object(updater.os, "geteuid", return_value=0), \
+                patch.object(updater, "_blocking_install"):
+            asyncio.run(updater.start_update())
+            self.state["status"] = "installing"  # 模拟下载完成、脚本刚启动
+            snap = updater.status()
+        self.assertEqual(snap["status"], "installing")
+        self.assertEqual(snap["updated_version"], "1.4.1-beta.1-custom.10")
+
     def test_recent_installing_keeps_waiting(self):
         import time
         self.state.update(status="installing", updated_version="1.4.1-beta.1-custom.6",

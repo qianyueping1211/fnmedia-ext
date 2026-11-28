@@ -455,6 +455,11 @@ async def start_update() -> dict:
                     "data": _snapshot()}
         _STATE["status"] = "downloading"
         _STATE["progress"] = "正在下载安装包…"
+        # custom: 立即记下本次目标版本，避免“安装中”状态与上一次的目标版本混用
+        # （否则自动恢复会拿旧目标与当前版本比较，误报“已更新到旧版本”）。
+        _STATE["updated_version"] = info.get("version") or ""
+        _STATE["started_at"] = time.time()
+        _STATE["finished_at"] = 0.0
     _persist()
 
     asyncio.get_event_loop().run_in_executor(
@@ -684,6 +689,7 @@ def _blocking_install(info: dict, binp: str) -> None:
         with _LOCK:
             _STATE["status"] = "installing"
             _STATE["started_at"] = time.time()
+            _STATE["updated_version"] = info.get("version") or ""
             _STATE["progress"] = "正在应用更新（服务将短暂重启）…"
             _STATE["installed_path"] = str(pkg_path)
         _persist()
