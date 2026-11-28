@@ -7434,7 +7434,8 @@ async def play_play(request: Request):
     import json
     body = json.loads(await request.body() or b"{}")
     mg = body.get("media_guid", "")
-    base_target = _fixed_media_target(mg, request) or store.resolve_media_guid(mg)
+    base_target = _fixed_media_target(mg, request) or _effective_play_target(
+        store.resolve_media_guid(mg), request)
     if not base_target and chart_guid_by_media(mg):
         # 未绑定榜单片：play/play 也立即返回占位 HLS，播放器先进入加载页；
         # preset/main 请求时再等待后台匹配，避免 play/info+stream+play 串行等待。

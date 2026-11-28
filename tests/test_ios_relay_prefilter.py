@@ -372,5 +372,37 @@ class EffectiveTargetTests(Base):
             self.assertIs(app._effective_play_target(fixed, req("")), fixed)
 
 
+class PlayPlayLinkTests(Base):
+    async def test_ios_play_play_keeps_direct_sibling_line(self):
+        """回归（custom.10–14）：play/play 曾按索引原始分享页线生成新 relay 地址与新代际，
+        与已在播的直链线任务对不上，iOS 收到 410 后退出。"""
+        import json as _json
+        base = dict(SHARE, kind="title", title="伟大的长征", headers={}, m3u8=False, resolve=True)
+        lz = dict(LZM3U8, kind="title", headers={})
+        body = _json.dumps({"media_guid": MG, "bitrate": app._line_bitrate(lz["line"])}).encode()
+
+        async def receive():
+            return {"type": "http.request", "body": body, "more_body": False}
+
+        r = Request({"type": "http", "method": "POST", "path": "/v/api/v1/play/play",
+                     "query_string": b"", "app": app.app, "state": {},
+                     "headers": [(b"user-agent", b"1.13.0 (com.trim.media.ios; build:1130000; iOS 27.2)"),
+                                 (b"content-type", b"application/json")]}, receive)
+        with patch.object(app, "_fixed_media_target", return_value=None), \
+                patch.object(app.store, "resolve_media_guid", return_value=dict(base)), \
+                patch.object(app.store, "target_lines", return_value=[dict(base), dict(lz)]), \
+                patch.object(app, "_episode_candidates", return_value=[dict(base), dict(lz)]), \
+                patch.object(app.sourcechoice, "line_enabled", return_value=True), \
+                patch.object(app, "_ios_relay_url_identity", return_value=(0, "g1")), \
+                patch.object(app, "_spawn_relay_prewarm"), \
+                patch.object(app, "_bind_ios_relay_session"), \
+                patch.object(app, "_pansou_available", return_value=False, create=True):
+            resp = await app.play_play(r)
+        data = _json.loads(resp.body)
+        link = _json.dumps(data, ensure_ascii=False)
+        self.assertIn("lzm3u8", link)
+        self.assertNotIn("liangzi", link)
+
+
 if __name__ == "__main__":
     unittest.main()
