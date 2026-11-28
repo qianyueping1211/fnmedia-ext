@@ -30,8 +30,11 @@
 
 - 版本号 `上游版本-custom.N`，比较规则：`1.4.1-beta.1 < …-custom.1 < …-custom.2 < 1.4.1-beta.2`；
 - 原作者仓库出了新版时只显示黄色提示「需先迁移」，不提供安装按钮，避免被原版覆盖；
-- 发布：把 `custom/REVISION` 加 1 并提交，然后运行 `custom/publish_release.sh "更新说明"`
-  （自动打包、打 tag、创建 Release、上传 `.fpk` 和 `.sha256`）。
+- **发布（自动）**：把 `custom/REVISION` 加 1，提交并推送到 `custom/main`。
+  GitHub Actions（`.github/workflows/custom-release.yml`）会自动打包、创建 tag 与 Release，
+  上传 `.fpk` 和 `.sha256`，约 1 分钟后插件内即可检测到；
+- 也可在本地用 `custom/publish_release.sh "更新说明"` 发布（需要 gh 已登录）；
+- 上游的 `moo-json.yml` 已限定只在原作者仓库运行，自定义发布不会改写你的 `main`。
 
 ## 3. 上游更新后的迁移步骤
 
@@ -45,7 +48,7 @@ custom/rebase-upstream.sh            # 默认迁移到上游最新 tag；也可�
 #   ↳ 然后：custom/rebase-upstream.sh --after-rebase v1.5.0   （只跑测试对比）
 git branch -f custom/main custom/v1.5.0
 echo 1 > custom/REVISION && git commit -am 'custom: v1.5.0 修订 1'
-custom/publish_release.sh "迁移到上游 v1.5.0"   # 插件内即可检测到更新
+git push origin custom/main          # Actions 自动发布 v1.5.0-custom.1，插件内即可更新
 ```
 
 脚本做的事：拉上游 → 找出 `custom/main` 当前基于哪个上游 tag → 用
