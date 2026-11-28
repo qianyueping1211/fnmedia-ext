@@ -6581,9 +6581,21 @@ async def _ensure_relay_job(target: dict, request: Request = None) -> dict:
         target = await _resolve_if_needed(target, request) or target
         target = dict(target, _relay_start=resume)
         if _relay_page_url(target.get("url")):
-            _log.warning("iOS relay 分享页解析失败 line=%s host=%s", target.get("line") or "-",
-                         urllib.parse.urlsplit(str(target.get("url") or "")).netloc or "-")
-            raise RelayUnresolved("relay 分享页未解析出媒体地址")
+            # 与 PC 端 _build_playlist_body 一致：带该线路请求头直接抓这个地址。部分源站
+            # （如量子 /share/<id>）对带 Referer 的请求直接回 HLS 清单，不需要解析页面。
+            page = str(target.get("url") or "")
+            host = urllib.parse.urlsplit(page).netloc or "-"
+            text, cur = await _fetch_playlist(
+                request, page, target.get("headers") or {"User-Agent": "Mozilla/5.0"}, tries=1)
+            if text is None or not _is_media_playlist(text):
+                _log.warning("iOS relay 分享页解析失败 line=%s host=%s",
+                             target.get("line") or "-", host)
+                raise RelayUnresolved("relay 分享页未解析出媒体地址")
+            # 无 .m3u8 后缀的清单 ffmpeg 7 默认拒绝识别，需显式 -f hls。
+            target = dict(target, url=cur or page, m3u8=True, resolve=False,
+                          _relay_force_hls=True)
+            _log.info("iOS relay 分享页直接返回播放列表 line=%s host=%s",
+                      target.get("line") or "-", host)
     if not target.get("url"):
         raise ValueError("relay 未解析出媒体地址")
     # stream/list、stream、play/play 会连续预热同一目标；锁内二次检查，避免多个
@@ -6638,6 +6650,9 @@ async def _ensure_relay_job(target: dict, request: Request = None) -> dict:
             cmd += ["-ss", str(resume)]
         if str(target["url"]).lower().startswith(("http://", "https://")):
             cmd += ["-rw_timeout", _RELAY_RW_TIMEOUT_US]
+        if target.get("_relay_force_hls") and not _RELAY_MEDIA_RE.search(
+                urllib.parse.urlsplit(str(target["url"])).path):
+            cmd += ["-f", "hls"]
         cmd += ["-i", target["url"], "-c", "copy"]
         if resume:
             # fncache续播需要零基时间轴：输入仍跳到全片resume，输出从0开始。
@@ -6716,6 +6731,9 @@ async def _relay_probe_meta(j: dict, target: dict):
                            "-show_entries", "format=duration:packet=pts_time,flags"]
         else:
             probe_args += ["-show_entries", "format=duration,bit_rate"]
+        if target.get("_relay_force_hls") and not _RELAY_MEDIA_RE.search(
+                urllib.parse.urlsplit(str(target["url"])).path):
+            probe_args += ["-f", "hls"]
         probe_args += ["-of", "json", "-i", target["url"]]
         p = await asyncio.create_subprocess_exec(
             *probe_args, stdout=asyncio.subprocess.PIPE,
@@ -7858,7 +7876,10 @@ def _ios_relay_session_generation(mg: str, session: str, user: str) -> str:
             path, _, query = session.partition("?")
         if path != f"{ONLINE_PREFIX}/{mg}/relay":
             return ""
-        return str(urllib.parse.parse_qs(query).get("g", [""])[0] or "")
+        gen = str(urllib.parse.parse_qs(query).get("g", [""])[0] or "")
+        # custom: 播放链接里是换线前的旧代际；自动换线登记过别名时指向新任务。
+        alias = _RELAY_FAILOVER_GEN.get((str(mg), gen))
+        return alias or gen
     except ValueError:
         return ""
 
@@ -7906,6 +7927,11 @@ def _bind_ios_relay_session(mg: str, generation: str, request: Request,
         _log.debug("iOS relay session bind failed", exc_info=True)
 
 
+# custom: 自动换线 (mg, 旧代际) -> 新代际。play/record 的 play_link 是带旧 g 的 relay URL，
+# 不能改写，只能在解析代际时转到新任务。
+_RELAY_FAILOVER_GEN: dict[tuple[str, str], str] = {}
+
+
 def _rebind_relay_failover_sessions(mg: str, old_generation: str, job: dict,
                                     request: Request) -> None:
     """custom: 自动换线后把播放会话指向新任务代际。
@@ -7916,6 +7942,10 @@ def _rebind_relay_failover_sessions(mg: str, old_generation: str, job: dict,
     if not mg or not new_g or _client_of(request).kind != clientmod.IOS:
         return
     try:
+        if old_generation and old_generation != new_g:
+            _RELAY_FAILOVER_GEN[(str(mg), str(old_generation))] = new_g
+            while len(_RELAY_FAILOVER_GEN) > 256:
+                _RELAY_FAILOVER_GEN.pop(next(iter(_RELAY_FAILOVER_GEN)))
         if request.headers.get("play-link"):
             _bind_ios_relay_session(mg, new_g, request)
         if old_generation:

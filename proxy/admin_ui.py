@@ -983,7 +983,10 @@ function renderUpdate(r){
   }else{
     const v=u&&u.version?("v"+u.version):"";
     const lc=r.last_check?(' · 上次检查 ' + new Date(r.last_check*1000).toLocaleString()):"";
-    body.innerHTML='<span style="color:var(--muted,#666)">已是最新版本'+(v?"（自定义分支最新 "+v+"）":"")+'。</span>'
+    const head=(u&&u.ahead_of_release)
+      ?('当前为测试版（高于已发布的 '+esc(v)+'），无需更新')
+      :('已是最新版本'+(v?"（自定义分支最新 "+esc(v)+"）":""));
+    body.innerHTML='<span style="color:var(--muted,#666)">'+head+'。</span>'
       +'<div class="hint sm" style="margin-top:4px">'+lc+'</div>'+updUpstreamTip(u);
     actions.style.display="flex";btn.style.display="none";prog.style.display="none";
   }

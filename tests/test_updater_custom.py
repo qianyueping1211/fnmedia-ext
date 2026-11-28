@@ -84,6 +84,13 @@ class StuckInstallRecoveryTests(unittest.TestCase):
         self.assertEqual(snap["status"], "error")
         self.assertIn("没有返回结果", snap["progress"])
 
+    def test_local_test_build_newer_than_release_is_flagged(self):
+        self.state.update(status="idle", info={"version": "1.4.1-beta.1-custom.6"})
+        with patch.object(updater, "current_version", return_value="1.4.1-beta.1-custom.8"):
+            self.assertTrue(updater.status()["update"]["ahead_of_release"])
+        with patch.object(updater, "current_version", return_value="1.4.1-beta.1-custom.6"):
+            self.assertFalse(updater.status()["update"]["ahead_of_release"])
+
     def test_recent_installing_keeps_waiting(self):
         import time
         self.state.update(status="installing", updated_version="1.4.1-beta.1-custom.6",

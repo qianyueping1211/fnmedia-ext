@@ -92,8 +92,33 @@ class SharePageTests(Base):
         self.assertTrue(url.endswith("index.m3u8"))
         self.assertIn("-rw_timeout", cmd)
 
+    async def test_share_page_serving_playlist_directly_is_forced_to_hls(self):
+        """量子 /share/<id> 带 Referer 直接回清单（PC 端就是这样播的）：ffmpeg 要 -f hls + Referer。"""
+        spawned = {}
+
+        async def fake_exec(*cmd, **kw):
+            spawned.setdefault("cmd", cmd)
+            return SimpleNamespace(returncode=None, pid=1)
+
+        share = dict(SHARE, headers={"Referer": "https://lzi.example/", "User-Agent": "Mozilla/5.0"})
+        fetch = AsyncMock(return_value=("#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\na.ts\n",
+                                        SHARE["url"]))
+        with patch.object(app, "_resolve_if_needed", new=AsyncMock(side_effect=lambda t, r: t)), \
+                patch.object(app, "_fetch_playlist", new=fetch), \
+                patch.object(app.asyncio, "create_subprocess_exec", new=AsyncMock(side_effect=fake_exec)), \
+                patch.object(app, "_relay_index_worker", new=AsyncMock()), \
+                patch.object(app, "_relay_probe_meta", new=AsyncMock()):
+            await app._ensure_relay_job(share, req("auto=1"))
+        cmd = list(spawned["cmd"])
+        i = cmd.index("-i")
+        self.assertEqual(cmd[i + 1], SHARE["url"])
+        self.assertEqual(cmd[i - 2:i], ["-f", "hls"])
+        self.assertIn("Referer: https://lzi.example/", cmd[cmd.index("-headers") + 1])
+        self.assertEqual(fetch.await_args.args[2]["Referer"], "https://lzi.example/")
+
     async def test_unresolved_share_page_never_reaches_ffmpeg(self):
         with patch.object(app, "_resolve_if_needed", new=AsyncMock(side_effect=lambda t, r: t)), \
+                patch.object(app, "_fetch_playlist", new=AsyncMock(return_value=("<html>", SHARE["url"]))), \
                 patch.object(app.asyncio, "create_subprocess_exec", new=AsyncMock()) as ex:
             with self.assertRaises(app.RelayUnresolved):
                 await app._ensure_relay_job(dict(SHARE), req("auto=1"))
@@ -257,6 +282,16 @@ class InlineFailoverTests(Base):
 
 
 class SessionRebindTests(Base):
+    def test_record_with_old_relay_url_resolves_to_new_generation(self):
+        gens = {}
+        with patch.object(app, "_RELAY_FAILOVER_GEN", gens), \
+                patch.object(app, "_RELAY_PLAY_SESSION", {}):
+            app._rebind_relay_failover_sessions(MG, "oldg", {"generation": "newg"}, req(""))
+            url = f"{app.ONLINE_PREFIX}/{MG}/relay?line=lzi%3A%3Aliangzi&index=0&auto=1&g=oldg"
+            self.assertEqual(app._ios_relay_session_generation(MG, url, "u"), "newg")
+            other = f"{app.ONLINE_PREFIX}/{MG}/relay?g=unrelated"
+            self.assertEqual(app._ios_relay_session_generation(MG, other, "u"), "unrelated")
+
     def test_failover_rebinds_session_generation(self):
         sessions = {("u", "SESSION1"): (MG, "oldg"), ("u", "OTHER"): ("x" * 32, "oldg")}
         with patch.object(app, "_RELAY_PLAY_SESSION", sessions):

@@ -374,9 +374,16 @@ async def check(force: bool = False) -> dict:
 def _snapshot() -> dict:
     """组装状态视图（不加锁；调用方需自行确保不在写竞争中或已持锁）。"""
     info = dict(_STATE["info"]) if _STATE["info"] else None
+    cur = current_version()
+    if info and info.get("version"):
+        # custom: 本机是尚未发布的测试包（比已发布的最新版还新）。
+        try:
+            info["ahead_of_release"] = _version_key(cur) > _version_key(info["version"])
+        except Exception:  # noqa: BLE001
+            info["ahead_of_release"] = False
     return {
         "code": 0,
-        "current_version": current_version(),
+        "current_version": cur,
         "edition": "standard",
         "channel": _get_channel(),
         "status": _STATE["status"],
