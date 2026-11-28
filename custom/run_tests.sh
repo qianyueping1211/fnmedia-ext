@@ -12,7 +12,8 @@ FOCUS=(test_playback_baseline_242 test_priority_playback test_local_playback tes
        test_title_metadata test_tmdb_binding test_episode_art test_episode_display_cache
        test_tmdb_series_seasons test_description_display test_art_settings test_updater_custom
        test_season_play_button test_search_counts test_chart_presentation test_chart_discovery
-       test_resource_read_retry test_visit_sources test_poster_layout test_admin_ui_features)
+       test_resource_read_retry test_visit_sources test_poster_layout test_admin_ui_features
+       test_ios_relay_failover test_cold_stream_list)
 
 echo "== 环境"
 echo "commit:   $(git rev-parse --short HEAD) ($(git describe --tags --abbrev=0 2>/dev/null || echo '?') 基线)"

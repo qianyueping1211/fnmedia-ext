@@ -5675,10 +5675,29 @@ def _relay_kill(j: dict):
             pass
 
 
+def _relay_err_tail(j: dict, limit: int = 300) -> str:
+    try:
+        with open(j["path"] + ".err", "rb") as fh:
+            data = fh.read()[-limit:]
+        return data.decode("utf-8", "replace").replace("\n", " | ").strip()
+    except OSError:
+        return ""
+
+
 def _relay_drop(key: str):
     j = _RELAY_JOBS.pop(key, None)
     if not j:
         return
+    # custom: 记录被丢弃任务的退出码与 ffmpeg 错误尾部（不含播放地址以外的凭据）
+    try:
+        rc = j["proc"].returncode
+        if rc not in (None, 0):
+            _log.warning("iOS relay job failed key=%s rc=%s start=%s err=%s",
+                         _short(key), rc, j.get("start"), _relay_err_tail(j) or "-")
+        else:
+            _log.info("iOS relay job dropped key=%s rc=%s start=%s", _short(key), rc, j.get("start"))
+    except Exception:  # noqa: BLE001
+        pass
     # cancel不会终止已交给to_thread的索引写。与线程共用index_lock，等待
     # 在途写结束后再删文件；随后旧线程即使醒来，也会因job已出表而拒绝写入。
     lock = j.get("index_lock") or threading.Lock()
@@ -5687,10 +5706,11 @@ def _relay_drop(key: str):
         task = j.get("index_task")
         if task is not None and not task.done():
             task.cancel()
-        try:
-            os.remove(j["path"])
-        except OSError:
-            pass
+        for _p in (j["path"], j["path"] + ".err"):
+            try:
+                os.remove(_p)
+            except OSError:
+                pass
 
 
 def _relay_cleanup():
@@ -6579,9 +6599,21 @@ async def _ensure_relay_job(target: dict, request: Request = None) -> dict:
         cmd += ["-reserve_index_space", str(_RELAY_INDEX_SPACE),
                 "-cluster_time_limit", "1000", "-cluster_size_limit", "262144",
                 "-flush_packets", "1", "-f", "matroska", path]
-        proc = await asyncio.create_subprocess_exec(
-            *cmd, stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.DEVNULL)
+        # custom: 保留 ffmpeg 错误输出（-loglevel error，很小），失败时写入日志便于定位。
+        _err_path = path + ".err"
+        try:
+            _err_fh = open(_err_path, "wb")
+        except OSError:
+            _err_fh = None
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd, stdout=asyncio.subprocess.DEVNULL,
+                stderr=_err_fh if _err_fh is not None else asyncio.subprocess.DEVNULL)
+        finally:
+            if _err_fh is not None:
+                _err_fh.close()
+        _log.info("iOS relay spawn key=%s start=%s line=%s", _short(key), resume,
+                  target.get("line") or "-")
         cached_duration = _relay_duration_fallback(target)
         remaining = max(0, cached_duration - resume)
         generation = _RELAY_RESERVED_GENERATION.pop(key, None) or os.urandom(8).hex()
@@ -6731,6 +6763,36 @@ async def _relay_wait_done(j: dict, timeout: float) -> bool:
     return j["proc"].returncode is not None
 
 
+async def _relay_failover_target(target: dict, request: Request) -> dict | None:
+    """自动起播 relay 的换线判断；需要换线时返回新目标，否则 None。
+
+    1) 当前线已在坏线记忆中（例如网页端刚换过线）→ 直接找可用线；
+    2) 当前线同 key 的 relay 任务已失败（ffmpeg 非 0 退出且没有媒体数据）→ 标坏线再找。
+    只探测候选、不改变显式手动选线（无 auto=1 的请求不会走到这里）。"""
+    try:
+        key = _relay_key(dict(target, _relay_start=_ios_resume_seconds(target, request)))
+    except Exception:  # noqa: BLE001
+        key = None
+    failed = _RELAY_JOBS.get(key) if key else None
+    job_failed = bool(failed and failed["proc"].returncode not in (None, 0)
+                      and not _relay_has_media(failed))
+    if not (_line_is_bad(target) or job_failed):
+        return None
+    if job_failed:
+        _log.warning("iOS relay line failed line=%s rc=%s err=%s", target.get("line"),
+                     failed["proc"].returncode, _relay_err_tail(failed) or "-")
+        async with _RELAY_LOCK:
+            if _RELAY_JOBS.get(key) is failed:
+                _relay_drop(key)
+    _mark_line_bad(target)
+    alt = await _find_playable(target, request, skip_current=True)
+    if alt is None or alt.get("line") == target.get("line"):
+        _log.warning("iOS relay failover found no playable line from %s", target.get("line"))
+        return None
+    _log.info("iOS relay 自动换线 %s -> %s", target.get("line"), alt.get("line"))
+    return dict(alt, online_guid=alt.get("online_guid") or target.get("online_guid"))
+
+
 @app.get(f"{ONLINE_PREFIX}/{{mg}}/relay")
 async def ios_relay(mg: str, request: Request):
     """iOS 1.13 fncache：文件式可 seek relay。ffmpeg remux HLS→临时 MKV，以
@@ -6741,6 +6803,13 @@ async def ios_relay(mg: str, request: Request):
     if not target or not target.get("url"):
         return Response("线路未就绪", status_code=404,
                         headers={"Cache-Control": "no-store"})
+    # custom: 自动起播（auto=1）的 relay 与 main.m3u8 一致做故障切换。原先 relay 没有换线：
+    # 默认线失效时 ffmpeg 立即退出→任务被丢弃重建→代际变化→iOS 收到 410 后无限重试。
+    switched = False
+    if request.query_params.get("auto") == "1" and _autofail_on():
+        alt = await _relay_failover_target(target, request)
+        if alt is not None:
+            target, switched = alt, True
     try:
         j = await _ensure_relay_job(target, request)
     except Exception as exc:  # noqa: BLE001
@@ -6778,6 +6847,9 @@ async def ios_relay(mg: str, request: Request):
 
     job_generation = str(j.get("generation") or "")
     requested_generation = request.query_params.get("g") or ""
+    if switched and requested_generation != job_generation:
+        # 已换到新线路：把客户端重定向到新线路、新代际的 relay 地址（不再 410 死循环）。
+        return _redirect_to_job(j)
     if job_generation and requested_generation != job_generation:
         # 只有明确的full/覆盖复用别名可换URL；同key旧代际仍必须410。
         requested_key = _relay_key(dict(
@@ -6788,7 +6860,11 @@ async def ios_relay(mg: str, request: Request):
                 covering and covering[0] == j.get("key")):
             return _redirect_to_job(j)
         # 旧fncache的高Range不得落到重建后的新资源；新播放链接会携带新代际。
-        _log.info("iOS relay stale generation file=%s", os.path.basename(path))
+        _log.info("iOS relay stale generation file=%s requested_g=%s job_g=%s job_key=%s "
+                  "requested_key=%s job_start=%s rc=%s",
+                  os.path.basename(path), _short(requested_generation), _short(job_generation),
+                  _short(j.get("key")), _short(requested_key), j.get("start"),
+                  j["proc"].returncode)
         return Response("媒体资源已更新，请重新进入播放", status_code=410,
                         headers={"Cache-Control": "no-store"})
     if j["proc"].returncode == 0:
