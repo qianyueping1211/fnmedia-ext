@@ -3913,6 +3913,28 @@ async def item_detail(guid: str, request: Request):
                          "data": clientmod.normalize_detail(data, client)})
 
 
+# custom: 冷资源 stream/list 的有界短等上限（秒）：命中首个严格匹配即返回真实流。
+_COLD_STREAM_WAIT = 1.0
+
+
+def _chart_resource_status(guid: str) -> dict:
+    """榜单条目资源状态（只读，不触发查源）：pending / ready / unavailable。
+
+    revision 由已绑定线路及各线路集数派生：首个来源写入、新来源合并、集数变化都会改变。"""
+    bound = store.get_title_by_guid(guid)
+    ready = bool(bound and _chart_binding_matches(guid, bound))
+    collecting = guid in _chart_resolving
+    state = "ready" if ready else "pending" if collecting else "unavailable"
+    revision = ""
+    if ready:
+        revision = hashlib.sha256(json.dumps(
+            {k: len(v) for k, v in (bound or {}).get("lines", {}).items()},
+            sort_keys=True).encode()).hexdigest()[:16]
+    return {"state": state, "collecting": collecting, "revision": revision,
+            "retry_after_ms": 800 if state == "pending" else 0,
+            "updated_at": int(time.time())}
+
+
 @app.get('/v/api/ext/resource-state/{guid}')
 async def resource_state(guid: str, request: Request):
     # Read only: polling must never launch another source search or playback.
@@ -3922,11 +3944,7 @@ async def resource_state(guid: str, request: Request):
     cat=meta.get('cat','tv')
     if not _viewer_can_open_lib(request,CHART_LIB_GUIDS.get(cat,'')):
         return JSONResponse({'code':-5,'data':None},status_code=403,headers={'Cache-Control':'no-store'})
-    bound=store.get_title_by_guid(guid)
-    state='ready' if bound and _chart_binding_matches(guid,bound) else 'pending' if guid in _chart_resolving else 'unavailable'
-    revision=hashlib.sha256(json.dumps({k:len(v) for k,v in (bound or {}).get('lines',{}).items()},sort_keys=True).encode()).hexdigest()[:16] if state=='ready' else ''
-    return JSONResponse({'code':0,'data':{'state':state,'collecting':guid in _chart_resolving,
-        'revision':revision}},headers={'Cache-Control':'no-store'})
+    return JSONResponse({'code':0,'data':_chart_resource_status(guid)},headers={'Cache-Control':'no-store'})
 
 
 @app.get("/v/api/v1/tag/list")
@@ -4377,12 +4395,30 @@ async def _stream_list_impl(guid: str, request: Request):
             if _CHART_FAIL_LEVEL.get(guid) == "dead" \
                     and _chart_cooldown_left(guid) > 0:
                 return await forward_upstream(request)
-            # 打开详情/线路菜单也不能同步等搜源：启动后台匹配并立即返回占位线路，
-            # 真正播放时 play/info/preset 会等待同一单飞任务。
-            start_resolve_chart(guid)
-            _PENDING_MEDIA_CHART[media_guid(guid)] = guid
-            return JSONResponse({"code": 0, "msg": "",
-                                 "data": _instant_stream_payload(media_guid(guid))})
+            # 打开详情/线路菜单也不能长时间同步等搜源：启动后台匹配（单飞），
+            # custom: 只有界短等首个严格匹配结果（≤ _COLD_STREAM_WAIT 秒），命中即返回
+            # 真实流信息；超时仍立即返回带明确 pending 状态的占位，真正播放时
+            # play/info/preset 会等待同一单飞任务。
+            fut = start_resolve_chart(guid) or _chart_resolving.get(guid)
+            if fut is not None:
+                try:
+                    await asyncio.wait_for(asyncio.shield(fut), timeout=_COLD_STREAM_WAIT)
+                except Exception:  # noqa: BLE001 — 超时/任务异常都只影响本次是否短等成功
+                    pass
+            brief = store.get_title_by_guid(guid)
+            if brief and not _chart_binding_matches(guid, brief):
+                brief = None
+            if not brief:
+                _PENDING_MEDIA_CHART[media_guid(guid)] = guid
+                status = _chart_resource_status(guid)
+                payload = _instant_stream_payload(media_guid(guid))
+                if status["state"] == "unavailable":
+                    for _f in payload.get("files") or []:
+                        _f["can_play"] = 0
+                        _f["play_error"] = "暂无可用在线片源"
+                payload["fnmedia_resource"] = status
+                return JSONResponse({"code": 0, "msg": "", "data": payload},
+                                    headers={"Cache-Control": "no-store"})
         if not brief:
             return await forward_upstream(request)
         sl = inj.stream_list(brief)
@@ -5113,7 +5149,11 @@ def _line_choices(target: dict, *, include_pansou: bool = True) -> list[dict]:
             _idx = int(target.get("index", 0) or 0)
         except Exception:
             _idx = 0
-        out.append({**_pansou_manual_target(_idx), "label": PANSOU_LABEL})
+        # custom: 线路身份始终是 PANSOU_LINE（私有 target 缺省时公开契约仍完整）。
+        _pt = dict(_pansou_manual_target(_idx) or {})
+        _pt["line"] = _pt.get("line") or PANSOU_LINE
+        _pt.setdefault("_pansou_manual", True)
+        out.append({**_pt, "label": PANSOU_LABEL})
     # 固定小雅卡的播放页保留当前线高亮。普通自动播放菜单不注入该虚拟线，
     # 避免 App 跨片残留码率把它当默认；统一从二级线路墙明确点选。
     if include_pansou and _xiaoya_available() and target.get("online_guid") \
