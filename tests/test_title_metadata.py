@@ -33,7 +33,10 @@ class TitleMetadataTests(unittest.IsolatedAsyncioTestCase):
   await titlemeta.stop()
   self.assertEqual(await titlemeta.resolve('movie','每时每刻','2026'),a);self.assertEqual(len(self.calls),2)
   guid=a['persons'][1]['person_guid'];info=await titlemeta.person(guid)
-  self.assertEqual(info['biography'],'演员简介');self.assertEqual(len(self.calls),3)
+  # custom: 首次立即返回轻量档案（不等 TMDb），简介在后台补齐
+  self.assertEqual(info['biography'],'');self.assertEqual(info['name'],'演员')
+  await asyncio.gather(*list(titlemeta._PERSON_TASKS.values()))
+  self.assertEqual(len(self.calls),3)
   self.assertEqual((await titlemeta.person(guid))['biography'],'演员简介');self.assertEqual(len(self.calls),3)
  async def test_tv_aggregate_cast_is_director_first_and_preserves_roles(self):
   episodeart._CLIENT=httpx.AsyncClient(transport=httpx.MockTransport(self.handler))

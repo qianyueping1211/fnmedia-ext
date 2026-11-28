@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# custom 分支两级测试门禁。
+#   第 1 级：custom 重点测试必须全绿，且不得出现未 await 协程 / 未消费任务异常；
+#   第 2 级：全量测试的失败只允许出现在 custom/test-allowlist.txt 中，出现新失败即阻断。
+# 用法：PYTHON=.venv/bin/python custom/run_tests.sh   （需要 Python 3.11 + wheelhouse 依赖）
+set -uo pipefail
+cd "$(git rev-parse --show-toplevel)"
+PY="${PYTHON:-python3}"
+OUT="$(mktemp -d)"
+FOCUS=(test_playback_baseline_242 test_priority_playback test_local_playback test_source_choice_virtual
+       test_vod_line_folders test_cold_stream_list test_resource_state test_detail_preview
+       test_title_metadata test_tmdb_binding test_episode_art test_episode_display_cache
+       test_tmdb_series_seasons test_description_display test_art_settings test_updater_custom
+       test_season_play_button test_search_counts test_chart_presentation test_chart_discovery
+       test_resource_read_retry test_visit_sources test_poster_layout test_admin_ui_features)
+
+echo "== 环境"
+echo "commit:   $(git rev-parse --short HEAD) ($(git describe --tags --abbrev=0 2>/dev/null || echo '?') 基线)"
+"$PY" - <<'PY'
+import sys, importlib.metadata as m
+print("python:  ", sys.version.split()[0])
+for name in ("fastapi", "starlette", "httpx", "pydantic", "uvicorn"):
+    try: print(f"{name:9s}", m.version(name))
+    except Exception: print(f"{name:9s} (未安装)")
+PY
+
+status=0
+echo "== 第 1 级：custom 重点测试"
+mods=(); for t in "${FOCUS[@]}"; do mods+=("tests.$t"); done
+PYTHONUTF8=1 "$PY" -X dev -W default -m unittest "${mods[@]}" >"$OUT/focus.log" 2>&1
+focus_rc=$?
+tail -3 "$OUT/focus.log"
+# test_admin_ui_features 中的私有页面用例按白名单放行，其余必须通过
+focus_fail="$(grep -E '\.\.\. (FAIL|ERROR)$|^(FAIL|ERROR): ' "$OUT/focus.log" | sed -E 's/^(FAIL|ERROR): //; s/ \.\.\. (FAIL|ERROR)$//' | sort -u)"
+allowed="$(cut -d'|' -f1 custom/test-allowlist.txt | grep -v '^#' | sed -E 's/[[:space:]]+$//; s/\(test_/(tests.test_/' | sort -u)"
+unexpected="$(comm -23 <(echo "$focus_fail" | sed '/^$/d') <(echo "$allowed"))"
+if [ -n "$unexpected" ]; then echo "!! 重点测试失败："; echo "$unexpected"; status=1; fi
+if grep -qE "never awaited|Task exception was never retrieved" "$OUT/focus.log"; then
+  echo "!! 重点测试出现未 await 协程或未消费任务异常："
+  grep -E "never awaited|Task exception was never retrieved" "$OUT/focus.log" | sort | uniq -c
+  status=1
+fi
+[ $focus_rc -ne 0 ] && [ -z "$unexpected" ] && echo "（重点测试中仅有白名单内的私有页面用例失败）"
+
+echo "== 第 2 级：全量测试 vs 白名单"
+PYTHONUTF8=1 "$PY" -m unittest discover -s tests -v >"$OUT/full.log" 2>&1
+tail -3 "$OUT/full.log"
+grep -E '\.\.\. (FAIL|ERROR)$' "$OUT/full.log" | sed -E 's/ \.\.\. (FAIL|ERROR)$//; s/^[[:space:]]+//' | sort -u >"$OUT/full.fail"
+cut -d'|' -f1 custom/test-allowlist.txt | grep -v '^#' | sed -E 's/[[:space:]]+$//' | sort -u >"$OUT/allow"
+new="$(comm -23 "$OUT/full.fail" "$OUT/allow")"
+stale="$(comm -13 "$OUT/full.fail" "$OUT/allow")"
+echo "失败 $(wc -l <"$OUT/full.fail") 项，白名单 $(wc -l <"$OUT/allow") 项"
+if [ -n "$new" ]; then echo "!! 白名单之外的新失败："; echo "$new"; status=1; fi
+if [ -n "$stale" ]; then echo "提示：以下白名单项已通过，可从白名单移除："; echo "$stale"; fi
+echo "日志目录：$OUT"
+[ $status -eq 0 ] && echo "== 门禁通过" || echo "== 门禁未通过"
+exit $status

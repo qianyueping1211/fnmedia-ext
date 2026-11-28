@@ -217,10 +217,30 @@ async def stop():
     tasks=list(_PENDING.values())
     for task in tasks:task.cancel()
     await asyncio.gather(*tasks,return_exceptions=True)
-    _PENDING.clear();_MEMORY.clear();tmdbbinding.clear()
+    for task in list(_PERSON_TASKS.values()):task.cancel()
+    await asyncio.gather(*_PERSON_TASKS.values(),return_exceptions=True)
+    _PERSON_TASKS.clear();_PENDING.clear();_MEMORY.clear();tmdbbinding.clear()
+
+
+_PERSON_TASKS={}
+
+
+async def _fill_person(guid,data,identifier,generation):
+    try:
+        r=await asyncio.wait_for(episodeart._CLIENT.get(f'{episodeart._BASE}/person/{identifier}',params={'language':'zh-CN'}),6)
+        r.raise_for_status();raw=r.json()
+        if raw.get('id')!=identifier:return
+        data=dict(data)
+        for field in ('biography','birthday','deathday','place_of_birth','gender','also_known_as','imdb_id','known_for_department'):
+            data[field]=raw.get(field) or ([] if field=='also_known_as' else '')
+        data['detail']=True
+        await artcache.put(('title-person-v1',guid),json.dumps(data,ensure_ascii=False).encode(),generation)
+    except (asyncio.TimeoutError,ValueError,TypeError,KeyError,AttributeError):pass
+    except httpx.HTTPError:pass
 
 
 async def person(guid,*,detail=True):
+    """演员档案：立即返回本地轻量档案；缺简介时后台补齐，下次打开即完整（不等待 TMDb）。"""
     saved=await artcache.get(('title-person-v1',guid))
     if not saved:return None
     try:data=json.loads(saved)
@@ -228,18 +248,15 @@ async def person(guid,*,detail=True):
     if not isinstance(data,dict) or data.get('guid')!=guid:return None
     # The native actor page can open even offline using its cached lightweight record.
     if not detail or data.get('detail') or not episodeart.enabled():return data
-    identifier=data.get('tmdb_id');generation=artcache._generation
+    identifier=data.get('tmdb_id')
     if not isinstance(identifier,int) or identifier<=0:return data
-    try:
-        r=await asyncio.wait_for(episodeart._CLIENT.get(f'{episodeart._BASE}/person/{identifier}',params={'language':'zh-CN'}),6)
-        r.raise_for_status();raw=r.json()
-        if raw.get('id')!=identifier:return data
-        for field in ('biography','birthday','deathday','place_of_birth','gender','also_known_as','imdb_id','known_for_department'):
-            data[field]=raw.get(field) or ([] if field=='also_known_as' else '')
-        data['detail']=True
-        await artcache.put(('title-person-v1',guid),json.dumps(data,ensure_ascii=False).encode(),generation)
-    except (asyncio.TimeoutError,ValueError,TypeError,KeyError,AttributeError):pass
-    except httpx.HTTPError:pass
+    if guid not in _PERSON_TASKS and len(_PERSON_TASKS)<4:
+        task=asyncio.get_running_loop().create_task(_fill_person(guid,data,identifier,artcache._generation))
+        _PERSON_TASKS[guid]=task
+        def done(future):
+            _PERSON_TASKS.pop(guid,None)
+            if not future.cancelled():future.exception()
+        task.add_done_callback(done)
     return data
 
 

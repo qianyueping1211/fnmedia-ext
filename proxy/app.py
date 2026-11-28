@@ -606,6 +606,7 @@ def start_resolve_chart(guid: str, *, prefetch: bool = False,
 
     async def work():
         _rel = None
+        _t0 = time.monotonic()  # custom: 关联日志耗时
         if prefetch:
             try:
                 await asyncio.wait_for(_chart_prefetch_sem().acquire(), timeout=30)
@@ -637,7 +638,8 @@ def start_resolve_chart(guid: str, *, prefetch: bool = False,
                 if best is None:return
                 early=_publish_chart_binding(guid,item,best,signature)
                 if not fut.done():fut.set_result(best)
-                _log.info('chart first source ready guid=%s title=%s',guid,item['title'])
+                _log.info('chart first source ready guid=%s title=%s elapsed_ms=%d',guid,item['title'],
+                          int((time.monotonic()-_t0)*1000))
             # 快源优先绑定，避免全源慢搜索超过首次播放等待窗口；只有无可靠匹配时
             # 才全源兜底。两阶段共用同名/变体/年份校验，绝不放宽错片绑定。
             briefs = await asyncio.wait_for(
@@ -679,6 +681,14 @@ def start_resolve_chart(guid: str, *, prefetch: bool = False,
             _chart_resolving.pop(guid, None)
             if _rel:
                 _chart_prefetch_sem().release()
+            # custom: 关联日志——guid/来源签名/最终状态/revision/耗时
+            try:
+                _st = _chart_resource_status(guid)
+                _log.info("chart resolve end guid=%s sig=%s state=%s revision=%s elapsed_ms=%d",
+                          _short(guid), _short(signature), _st["state"],
+                          _st["revision"] or "-", int((time.monotonic() - _t0) * 1000))
+            except Exception:  # noqa: BLE001
+                pass
 
     asyncio.create_task(work())
     return fut
@@ -10590,6 +10600,11 @@ async def _hls_main_impl(mg: str, request: Request):
     request.state._play_mg = mg  # 供探测复用播放列表构建、填充缓存
     # custom: 本分支的按启用源/质量优先级自动选源只接管「无显式 line」的网页自动起播；
     # App/iOS 的 line + auto=1 与手动 line 保持 v0.2.42 基线（先用该线，不竞速）。
+    # custom: 选线策略关联日志（不记 URL/凭据）
+    _log.info("play-select mg=%s explicit_line=%s auto=%s strategy=%s",
+              _short(mg), explicit_line or "-", request.query_params.get("auto") or "0",
+              "auto_race" if not explicit_line and not picked.get("pan")
+              else "fixed" if picked.get("_fixed_line") else "explicit_line")
     if not explicit_line and not picked.get("pan"):
         return await _serve_priority_episode(mg, picked, request)
 

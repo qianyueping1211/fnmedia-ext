@@ -63,8 +63,9 @@ python3.11 -m venv .venv && .venv/bin/pip install --no-index --find-links wheelh
 PYTHON=.venv/bin/python custom/rebase-upstream.sh
 ```
 
-> 上游 GitHub 仓库是「公开剥离版」源码，自身就有约 19 个测试函数因私有模块缺失而失败
-> （如 `panFrame`、`guard_native_enabled`）。所以判断标准是「不比上游多失败」，不是全绿。
+> 测试门禁：`PYTHON=.venv/bin/python custom/run_tests.sh`。第 1 级 custom 重点测试必须全绿、
+> 无未 await 协程；第 2 级全量测试的失败只能出现在 `custom/test-allowlist.txt`（每项写明原因与
+> 移出条件，均为公开剥离版缺少的私有页面/模块/维护者脚本），出现新失败即阻断。
 
 ### 冲突处理约定
 

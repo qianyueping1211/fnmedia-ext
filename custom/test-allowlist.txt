@@ -1,0 +1,16 @@
+# custom 分支全量测试的既有失败白名单（只允许这些失败；出现任何新失败即阻断）。
+# 格式：<测试 id，与 unittest -v 输出一致> | <原因> | <移出条件>
+# 共同原因：上游 GitHub 仓库是公开剥离版，私有页面/模块/维护者脚本不在源码中；
+# 这些测试断言的是私有构建内容，修改它们会让每次迁移上游都产生冲突。
+test_cards_live_in_their_functional_sections (test_admin_ui_features.AdminUiFeatureTests.test_cards_live_in_their_functional_sections) (element='drpyMgmt', page='importsub') | 私有 DRPY 管理卡已剥离 | 上游公开 DRPY 管理页或改为按能力 skip
+test_cards_live_in_their_functional_sections (test_admin_ui_features.AdminUiFeatureTests.test_cards_live_in_their_functional_sections) (element='jvmPill', page='pan') | 私有网盘页（pan）已剥离 | 上游公开网盘页或改为按能力 skip
+test_cards_live_in_their_functional_sections (test_admin_ui_features.AdminUiFeatureTests.test_cards_live_in_their_functional_sections) (element='nodePill', page='importsub') | 私有 Node/DRPY 状态已剥离 | 同上
+test_cards_live_in_their_functional_sections (test_admin_ui_features.AdminUiFeatureTests.test_cards_live_in_their_functional_sections) (element='panFrame', page='pan') | 私有网盘页（pan）已剥离 | 同上
+test_cards_live_in_their_functional_sections (test_admin_ui_features.AdminUiFeatureTests.test_cards_live_in_their_functional_sections) (element='panLibEnabled', page='library') | 私有网盘库开关已剥离 | 同上
+test_android_runtime_ui_removed_and_sidebar_scrolls (test_admin_ui_features.AdminUiFeatureTests.test_android_runtime_ui_removed_and_sidebar_scrolls) | 断言私有 drpyProbe 等元素存在 | 同上
+test_drpy_local_file_import_entry (test_admin_ui_features.AdminUiFeatureTests.test_drpy_local_file_import_entry) | 私有 DRPY 本地导入入口已剥离 | 同上
+test_unique_ids_and_layout_preserved (test_admin_ui_features.AdminUiFeatureTests.test_unique_ids_and_layout_preserved) | 断言私有页面元素 id | 同上
+test_https_and_client_profiles_keep_virtual_libraries (test_ingress.IngressTests.test_https_and_client_profiles_keep_virtual_libraries) | patch 私有 guard_native_enabled 属性 | 上游测试改用 create=True 或公开该开关
+test_proxy_preserves_signature_path_query_and_authentication (test_ingress.IngressTests.test_proxy_preserves_signature_path_query_and_authentication) | patch 私有 guard_native_enabled 属性 | 同上
+test_beta_notes_are_forced_after_notes_selection (test_release_scripts.ReleaseScriptTests.test_beta_notes_are_forced_after_notes_selection) | 维护者发布脚本 tools/publish-public.sh 不在公开仓库 | 上游公开发布脚本或按文件存在 skip
+test_release_guide_records_beta_policy (test_release_scripts.ReleaseScriptTests.test_release_guide_records_beta_policy) | 维护者文档 RELEASING.md 不在公开仓库 | 同上
