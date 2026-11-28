@@ -749,8 +749,6 @@ pre.log{max-height:240px;overflow:auto;background:#211f1b;color:#e9e4dc;border-r
         <div class="hint" id="aboutEdition"></div>
       </div>
 
-      <p class="hint">单集剧照来自 <a href="https://www.themoviedb.org/" target="_blank" rel="noopener">TMDb</a>。This product uses the TMDB API but is not endorsed or certified by TMDB.</p>
-
       <div class="card" id="updCard">
         <div class="card-title">版本更新</div>
         <div class="stack sm">
@@ -787,6 +785,7 @@ pre.log{max-height:240px;overflow:auto;background:#211f1b;color:#e9e4dc;border-r
             <button class="btn" id="doubanTest">测试豆瓣</button>
           </div>
           <div class="hint" id="tmdbStatus">API Key 仅存本机，不入包、不上传。可在 themoviedb.org/settings/api 免费申请。</div>
+          <div class="hint muted">数据来源：<a href="https://www.themoviedb.org/" target="_blank" rel="noopener">TMDB</a>（本插件使用 TMDB API，但未获 TMDB 认可或认证）。</div>
         </div>
       </div>
 

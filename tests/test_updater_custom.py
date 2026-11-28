@@ -52,5 +52,46 @@ class CustomUpdaterTests(unittest.TestCase):
         self.assertTrue(info["upstream_newer"])
 
 
+class StuckInstallRecoveryTests(unittest.TestCase):
+    """custom: 升级脚本没写回结果时，“等待脚本结果确认”不能永久卡住、挡住下一次更新。"""
+
+    def setUp(self):
+        self.state = dict(updater._STATE)
+        self.p = [patch.object(updater, "_STATE", self.state),
+                  patch.object(updater, "_apply_result_text", return_value=""),
+                  patch.object(updater, "_persist")]
+        for x in self.p:
+            x.start()
+
+    def tearDown(self):
+        for x in reversed(self.p):
+            x.stop()
+
+    def test_manual_install_of_target_or_newer_marks_done(self):
+        self.state.update(status="installing", updated_version="1.4.1-beta.1-custom.6",
+                          started_at=1000.0)
+        with patch.object(updater, "current_version", return_value="1.4.1-beta.1-custom.7"):
+            snap = updater.status()
+        self.assertEqual(snap["status"], "done")
+        self.assertEqual(snap["updated_version"], "1.4.1-beta.1-custom.7")
+
+    def test_stale_installing_without_result_unblocks_retry(self):
+        import time
+        self.state.update(status="installing", updated_version="1.4.1-beta.1-custom.6",
+                          started_at=time.time() - updater.INSTALL_STALE_SECONDS - 5)
+        with patch.object(updater, "current_version", return_value="1.4.1-beta.1-custom.5"):
+            snap = updater.status()
+        self.assertEqual(snap["status"], "error")
+        self.assertIn("没有返回结果", snap["progress"])
+
+    def test_recent_installing_keeps_waiting(self):
+        import time
+        self.state.update(status="installing", updated_version="1.4.1-beta.1-custom.6",
+                          started_at=time.time() - 30)
+        with patch.object(updater, "current_version", return_value="1.4.1-beta.1-custom.5"):
+            snap = updater.status()
+        self.assertEqual(snap["status"], "installing")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -59,7 +59,11 @@ _STATE: dict = {
     "installed_path": "",  # 已落盘待/正在安装的 fpk
     "updated_version": "",
     "finished_at": 0.0,
+    "started_at": 0.0,     # 进入 installing 的时间（用于识别卡死的安装状态）
 }
+
+# custom: 升级脚本正常 1 分钟内结束；超过此时间仍无结果视为中断，放开重试。
+INSTALL_STALE_SECONDS = 15 * 60
 
 _ROOT = Path(__file__).resolve().parent.parent
 _STATE_FILE = Path("/tmp/fnmedia-update/state.json")
@@ -71,7 +75,7 @@ def _persist() -> None:
     try:
         _STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
         snap = {k: _STATE.get(k) for k in (
-            "last_check", "last_error", "info", "status", "progress",
+            "started_at", "last_check", "last_error", "info", "status", "progress",
             "installed_path", "updated_version", "finished_at")}
         tmp = _STATE_FILE.with_suffix(".tmp")
         tmp.write_text(json.dumps(snap, ensure_ascii=False), encoding="utf-8")
@@ -85,6 +89,31 @@ def _apply_result_text() -> str:
         return _APPLY_RESULT_FILE.read_text(encoding="utf-8").strip()
     except Exception:
         return ""
+
+
+def _reconcile_installing(snap: dict, now: float | None = None) -> bool:
+    """custom: 处理“安装中”但升级脚本没有写回结果的情况（就地修改 snap）。
+
+    - 当前运行版本已不低于目标版本（脚本被中断但代码已替换，或用户在应用中心手动安装）
+      → 视为完成；
+    - 超过 INSTALL_STALE_SECONDS 仍无结果 → 标记失败，允许重新发起更新。
+    返回是否修改。"""
+    if snap.get("status") != "installing":
+        return False
+    now = now if now is not None else time.time()
+    target = str(snap.get("updated_version") or "")
+    cur = current_version()
+    if target and _version_key(cur) >= _version_key(target):
+        snap.update(status="done", progress=f"已是 {cur}（安装已完成）",
+                    updated_version=cur, finished_at=now, last_error="")
+        return True
+    started = float(snap.get("started_at") or 0)
+    if started and now - started > INSTALL_STALE_SECONDS:
+        err = "升级脚本没有返回结果（可能被中断），请重新检查更新后再试"
+        snap.update(status="error", progress=f"更新失败：{err}", last_error=err,
+                    finished_at=now)
+        return True
+    return False
 
 
 def _restore() -> None:
@@ -112,6 +141,13 @@ def _restore() -> None:
                                 last_error=err, finished_at=time.time())
                 else:
                     snap["progress"] = "正在应用更新，等待脚本结果确认…"
+                    if not snap.get("started_at"):
+                        # 旧版本写的状态没有开始时间：用状态文件修改时间近似。
+                        try:
+                            snap["started_at"] = _STATE_FILE.stat().st_mtime
+                        except OSError:
+                            snap["started_at"] = time.time()
+                    _reconcile_installing(snap)
             _STATE.update(snap)
     except Exception:  # noqa: BLE001
         pass
@@ -375,6 +411,8 @@ def _view() -> dict:
                     _STATE.update(status="error", progress=f"更新失败：{err}",
                                   last_error=err, finished_at=time.time())
                     changed = True
+            elif _reconcile_installing(_STATE):
+                changed = True
         if changed:
             _persist()
         return _snapshot()
@@ -638,6 +676,7 @@ def _blocking_install(info: dict, binp: str) -> None:
 
         with _LOCK:
             _STATE["status"] = "installing"
+            _STATE["started_at"] = time.time()
             _STATE["progress"] = "正在应用更新（服务将短暂重启）…"
             _STATE["installed_path"] = str(pkg_path)
         _persist()
