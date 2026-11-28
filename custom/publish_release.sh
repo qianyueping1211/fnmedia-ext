@@ -25,6 +25,7 @@ fi
 "$PY" custom/build_local_fpk.py --out dist
 [ -f "$FPK" ] && [ -f "$FPK.sha256" ] || { echo "打包产物缺失" >&2; exit 1; }
 
+git fetch -q "${REMOTE:-origin}" --tags 2>/dev/null || true
 PREV="$(git tag -l 'v*-custom.*' --sort=-v:refname | head -n1)"
 NOTES="${1:-}"
 {
@@ -36,15 +37,18 @@ NOTES="${1:-}"
   echo; echo "源码分支：https://github.com/${REPO}/tree/custom/main"
 } > dist/release-notes.md
 
-git tag -a "$TAG" -m "custom release ${VER}" HEAD
-git push "${REMOTE:-origin}" "$TAG"
+# 提交必须已在远程分支上；tag 由 GitHub 在创建 Release 时生成（target_commitish）。
+SHA="$(git rev-parse HEAD)"
+gh api "repos/${REPO}/commits/${SHA}" --jq .sha >/dev/null 2>&1 || {
+  echo "HEAD ${SHA} 还没推送到 ${REPO}，先 git push" >&2; exit 1; }
 
 ID="$(gh api "repos/${REPO}/releases" -X POST \
-  -f tag_name="$TAG" -f name="$TAG" -F prerelease=false -F draft=false \
+  -f tag_name="$TAG" -f target_commitish="$SHA" -f name="$TAG" -F prerelease=false -F draft=false \
   -f make_latest=true -F body=@dist/release-notes.md --jq .id)"
 for f in "$FPK" "$FPK.sha256"; do
   gh api -X POST -H "Content-Type: application/octet-stream" \
     "https://uploads.github.com/repos/${REPO}/releases/${ID}/assets?name=$(basename "$f")" \
     --input "$f" --jq '.name + "  " + (.size|tostring)'
 done
+git fetch -q "${REMOTE:-origin}" --tags 2>/dev/null || true
 echo "已发布：https://github.com/${REPO}/releases/tag/${TAG}"
