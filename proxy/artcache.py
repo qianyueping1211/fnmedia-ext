@@ -46,6 +46,9 @@ def _operate(action,key=None,value=None,generation=None):
                 result.append(bytes(row[0]) if valid else None)
                 if valid:db.execute('UPDATE cache SET touched=? WHERE key=?',(now,digest))
             return result
+        if action=='delete':
+            # custom: 单键删除（作废错误的 TMDb 绑定等），返回删除行数
+            return db.execute('DELETE FROM cache WHERE key=?',(_key(key),)).rowcount
         if action=='get':
             row=db.execute('SELECT value,expires FROM cache WHERE key=?',(_key(key),)).fetchone()
             if row and row[1]>now:
@@ -73,6 +76,7 @@ async def call(action,key=None,value=None,generation=None):
 
 async def get(key):return await call('get',key)
 async def put(key,value,generation):return await call('put',key,value,generation)
+async def delete(key):return await call('delete',key)
 
 async def get_many(keys):return await call('get_many',keys) or [None]*len(keys)
 async def put_many(entries,generation):return await call('put_many',value=entries,generation=generation)

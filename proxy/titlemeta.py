@@ -112,11 +112,12 @@ async def _load(identity):
     date=raw.get('release_date') if kind=='movie' else raw.get('first_air_date')
     # Validate the detail response as well as the search result.
     if mapped:
-        if not tmdbseries.valid(raw,mapped):return {}
+        if not tmdbseries.valid(raw,mapped):
+            await tmdbbinding.invalidate(kind,title,year,'season_mapping_mismatch')
+            return {}
     elif raw.get('id')!=identifier or str(date or '')[:4]!=year or not any(episodeart._norm(name)==episodeart._norm(title) for name in names if name):
         # 详情校验不过：作废该绑定，下次重新严格搜索，绝不展示猜测的数据
-        tmdbbinding._MEMORY.pop(tmdbbinding.identity(kind,title,year),None)
-        tmdbbinding.mark_negative(kind,title,year,'detail_mismatch')
+        await tmdbbinding.invalidate(kind,title,year,'detail_mismatch')
         return {}
     people=_credits(raw,kind);path=_path(raw.get('backdrop_path'))
     data={'identity':list(identity),'id':identifier,'backdrop':'https://image.tmdb.org/t/p/original'+path if path else '', 'persons':people,'overview':plain(raw.get('overview'))}

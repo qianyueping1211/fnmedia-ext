@@ -106,6 +106,45 @@ class ColdStreamListTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(first["revision"], second["revision"])
 
 
+class ResourceRevisionTests(unittest.TestCase):
+    def setUp(self):
+        self.store = sm.Store()
+        self.store._titles = {GUID: brief()}
+        self.store._rebuild_index()
+        self.patches = [patch.object(app, "store", self.store),
+                        patch.object(app, "_chart_resolving", {}),
+                        patch.object(app, "_chart_binding_matches", return_value=True),
+                        patch.object(app, "_RESOURCE_STATE_TS", {})]
+        for p in self.patches:
+            p.start()
+
+    def tearDown(self):
+        for p in reversed(self.patches):
+            p.stop()
+
+    def test_revision_changes_when_url_changes_with_same_names_and_counts(self):
+        first = app._chart_resource_status(GUID)["revision"]
+        changed = brief()
+        changed["lines"]["lzi::a"] = [{"title": "正片", "url": "https://a/NEW.m3u8", "direct": True}]
+        self.store._titles = {GUID: changed}
+        self.assertNotEqual(app._chart_resource_status(GUID)["revision"], first)
+
+    def test_revision_changes_when_enabled_source_signature_changes(self):
+        with patch.object(app, "_visit_source_signature", return_value="sig-a"):
+            first = app._chart_resource_status(GUID)["revision"]
+        with patch.object(app, "_visit_source_signature", return_value="sig-b"):
+            second = app._chart_resource_status(GUID)["revision"]
+        self.assertNotEqual(first, second)
+
+    def test_updated_at_only_moves_when_state_or_revision_changes(self):
+        with patch.object(app.time, "time", return_value=1000):
+            first = app._chart_resource_status(GUID)["updated_at"]
+        with patch.object(app.time, "time", return_value=2000):
+            self.assertEqual(app._chart_resource_status(GUID)["updated_at"], first)
+            self.store._titles = {}
+            self.assertEqual(app._chart_resource_status(GUID)["updated_at"], 2000)
+
+
 class MenuWarmupTests(unittest.IsolatedAsyncioTestCase):
     """评审 §5：打开菜单最多预热默认线路一次，不解析其它线路，手动虚拟线不预热。"""
 

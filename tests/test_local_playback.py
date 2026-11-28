@@ -265,6 +265,21 @@ class LocalPlaybackTests(unittest.IsolatedAsyncioTestCase):
         for br in (0,8_000_000,'bad'):
             self.assertEqual(app.explicit_online_selection(self.episodes[0],{'bitrate':br}),'')
 
+    async def test_stream_list_post_line_selection_is_respected(self):
+        # POST 体里的线路码率与 play/info 同规则判断；本地不接管，且不把 POST 体转给原生接口
+        body={'guid':self.episodes[0],'bitrate':app._line_bitrate('cms::a')}
+        req=self.request(path='/v/api/v1/stream/list',body=body)
+        data=json.loads((await app.stream_list_post(req)).body)['data']
+        self.assertFalse(self._local_hit())
+        self.assertNotEqual(data['video_streams'][0].get('guid'),self.video)
+
+    async def test_stream_list_post_without_selection_still_allows_local(self):
+        req=self.request(path='/v/api/v1/stream/list',body={'guid':self.episodes[0]})
+        data=json.loads((await app.stream_list_post(req)).body)['data']
+        self.assertEqual(data['video_streams'][0]['guid'],self.video)
+        sent=[c[3] for c in self.calls if c[1]=='/v/api/v1/play/info'][0]
+        self.assertNotIn('guid',sent)
+
     async def test_local_missing_current_episode_keeps_online_episode(self):
         # 本地只有第 1、3 集；第 2 集请求不得被本地第 1/3 集替代。
         req=self.request(body={'item_guid':self.episodes[1]})

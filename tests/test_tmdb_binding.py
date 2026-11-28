@@ -96,8 +96,38 @@ class BindingTests(unittest.IsolatedAsyncioTestCase):
     async def test_detail_mismatch_invalidates_binding_and_shows_nothing(self):
         await tmdbbinding.put('movie', '每时每刻', '2026', 77, 'upstream_verified')
         self.assertEqual(await titlemeta.resolve('movie', '每时每刻', '2026'), {})
-        self.assertNotIn(('movie', '每时每刻', '2026'), tmdbbinding._MEMORY)
+        self.assertIsNone(await tmdbbinding.get('movie', '每时每刻', '2026'))
         self.assertTrue(tmdbbinding.negative('movie', '每时每刻', '2026'))
+
+    async def test_invalidated_binding_does_not_revive_from_sqlite_after_memory_reset(self):
+        await tmdbbinding.put('movie', '每时每刻', '2026', 77, 'upstream_verified')
+        self.assertEqual(await titlemeta.resolve('movie', '每时每刻', '2026'), {})
+        tmdbbinding.clear()  # 清空内存（含负缓存）
+        self.assertIsNone(await tmdbbinding.get('movie', '每时每刻', '2026'))
+
+    async def test_invalidated_binding_does_not_revive_after_restart(self):
+        await tmdbbinding.put('movie', '每时每刻', '2026', 77, 'upstream_verified')
+        await tmdbbinding.invalidate('movie', '每时每刻', '2026', 'detail_mismatch')
+        # 模拟服务重启：停止所有模块、清空全部内存状态，只保留 SQLite 文件
+        await episodeart.stop()
+        tmdbbinding.clear()
+        self.assertIsNone(await tmdbbinding.get('movie', '每时每刻', '2026'))
+        # 重启后重新严格搜索得到正确 ID（42），而不是复活错误的 77
+        episodeart._CLIENT = httpx.AsyncClient(transport=httpx.MockTransport(self.handler))
+        self.assertEqual((await titlemeta.resolve('movie', '每时每刻', '2026'))['id'], 42)
+        self.assertEqual((await tmdbbinding.get('movie', '每时每刻', '2026'))['tmdb_id'], 42)
+
+    async def test_identity_ignores_spacing_and_punctuation(self):
+        await tmdbbinding.put('movie', '每时 每刻：', '2026', 42, 'strict')
+        tmdbbinding.clear()
+        self.assertEqual((await tmdbbinding.get('movie', '每时每刻', '2026'))['tmdb_id'], 42)
+        self.assertEqual(tmdbbinding.identity('movie', '每时 每刻：', '2026'),
+                         tmdbbinding.identity('movie', '每时每刻', '2026'))
+
+    async def test_clear_drops_idle_locks(self):
+        tmdbbinding.lock(tmdbbinding.identity('movie', '甲', '2026'))
+        tmdbbinding.clear()
+        self.assertEqual(tmdbbinding._LOCKS, {})
 
     async def test_negative_cache_prevents_repeat_search(self):
         def empty(req):

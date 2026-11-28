@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # custom 分支两级测试门禁。
-#   第 1 级：custom 重点测试必须全绿，且不得出现未 await 协程 / 未消费任务异常；
+#   第 1 级：custom 重点测试不得出现白名单外失败，且不得出现未 await 协程 / 未消费任务异常；
 #   第 2 级：全量测试的失败只允许出现在 custom/test-allowlist.txt 中，出现新失败即阻断。
 # 用法：PYTHON=.venv/bin/python custom/run_tests.sh   （需要 Python 3.11 + wheelhouse 依赖）
 set -uo pipefail
@@ -25,7 +25,7 @@ for name in ("fastapi", "starlette", "httpx", "pydantic", "uvicorn"):
 PY
 
 status=0
-echo "== 第 1 级：custom 重点测试"
+echo "== 第 1 级：custom 重点测试（不得出现白名单外失败）"
 mods=(); for t in "${FOCUS[@]}"; do mods+=("tests.$t"); done
 PYTHONUTF8=1 "$PY" -X dev -W default -m unittest "${mods[@]}" >"$OUT/focus.log" 2>&1
 focus_rc=$?
@@ -41,6 +41,28 @@ if grep -qE "never awaited|Task exception was never retrieved" "$OUT/focus.log";
   status=1
 fi
 [ $focus_rc -ne 0 ] && [ -z "$unexpected" ] && echo "（重点测试中仅有白名单内的私有页面用例失败）"
+
+echo "== 白名单复核日期"
+"$PY" - <<'PY'
+import datetime
+today = datetime.date.today()
+old = []
+for line in open("custom/test-allowlist.txt", encoding="utf-8"):
+    if not line.strip() or line.startswith("#"):
+        continue
+    parts = [p.strip() for p in line.split("|")]
+    try:
+        when = datetime.date.fromisoformat(parts[3])
+    except (IndexError, ValueError):
+        old.append(("缺少日期", parts[0][:80])); continue
+    if (today - when).days > 90:
+        old.append((parts[3], parts[0][:80]))
+if old:
+    print("提醒：以下白名单项超过 90 天未复核：")
+    for when, name in old: print(" ", when, name)
+else:
+    print("白名单均在 90 天内复核过")
+PY
 
 echo "== 第 2 级：全量测试 vs 白名单"
 PYTHONUTF8=1 "$PY" -m unittest discover -s tests -v >"$OUT/full.log" 2>&1

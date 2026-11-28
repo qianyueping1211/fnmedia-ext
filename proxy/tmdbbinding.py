@@ -32,10 +32,12 @@ def norm(value):
 
 
 def identity(kind, title, year):
+    """绑定身份：媒体类型 + 规范化片名 + 年份（空格/标点差异不会产生两份绑定）。"""
     kind = 'tv' if kind == 'tv' else 'movie'
-    if not title or not re.fullmatch(r'\d{4}', str(year or '')):
+    key = norm(title)
+    if not key or not re.fullmatch(r'\d{4}', str(year or '')):
         return None
-    return (kind, str(title), str(year))
+    return (kind, key, str(year))
 
 
 def lock(ident):
@@ -83,15 +85,15 @@ async def put(kind, title, year, tmdb_id, match_mode, *, mapped_season=None, gen
     ident = identity(kind, title, year)
     if ident is None or not isinstance(tmdb_id, int) or tmdb_id <= 0:
         return None
-    binding = {'tmdb_id': tmdb_id, 'media_type': ident[0], 'title': ident[1],
-               'year': ident[2], 'match_mode': match_mode, 'verified': True,
+    binding = {'tmdb_id': tmdb_id, 'media_type': ident[0], 'title': str(title),
+               'normalized_title': ident[1], 'year': ident[2], 'match_mode': match_mode, 'verified': True,
                'mapped_season': mapped_season, 'bound_at': int(time.time())}
     _remember(ident, binding)
     _NEGATIVE.pop(ident, None)
     gen = artcache._generation if generation is None else generation
     await artcache.put(('binding-v1',) + ident, json.dumps(binding, ensure_ascii=False).encode(), gen)
     _log.info('metadata binding identity=%s/%s/%s tmdb_id=%s match_mode=%s',
-              ident[0], ident[1], ident[2], tmdb_id, match_mode)
+              ident[0], title, ident[2], tmdb_id, match_mode)
     return binding
 
 
@@ -112,7 +114,20 @@ def mark_negative(kind, title, year, reason=''):
     _NEGATIVE[ident] = time.monotonic() + NEGATIVE_TTL
     while len(_NEGATIVE) > 1024:
         _NEGATIVE.pop(next(iter(_NEGATIVE)))
-    _log.info('metadata miss identity=%s/%s/%s reason=%s', ident[0], ident[1], ident[2], reason or '-')
+    _log.info('metadata miss identity=%s/%s/%s reason=%s', ident[0], title, ident[2], reason or '-')
+
+
+async def invalidate(kind, title, year, reason=''):
+    """作废绑定：删除内存与 SQLite 中的 binding-v1，并写负缓存，重启后也不会复活。"""
+    ident = identity(kind, title, year)
+    if ident is None:
+        return False
+    _MEMORY.pop(ident, None)
+    deleted = await artcache.delete(('binding-v1',) + ident)
+    mark_negative(kind, title, year, reason or 'invalidated')
+    _log.info('metadata binding invalidated identity=%s/%s/%s reason=%s disk_rows=%s',
+              ident[0], title, ident[2], reason or '-', deleted)
+    return True
 
 
 def _upstream_record(kind, title, year):
@@ -128,7 +143,7 @@ def upstream_candidate(kind, title, year):
     ident = identity(kind, title, year)
     if ident is None:
         return None
-    data = _upstream_record(*ident)
+    data = _upstream_record(ident[0], title, ident[2])
     if not isinstance(data, dict):
         return None
     tmdb_id = data.get('tmdb_id')
@@ -139,7 +154,7 @@ def upstream_candidate(kind, title, year):
     if str(data.get('release_date') or '')[:4] != ident[2]:
         return None
     names = (data.get('title'), data.get('original_title'))
-    if not any(norm(name) == norm(ident[1]) for name in names if name):
+    if not any(norm(name) == ident[1] for name in names if name):
         return None
     return tmdb_id
 
@@ -149,7 +164,7 @@ def shadow(kind, title, year, custom_id, match_mode):
     ident = identity(kind, title, year)
     if ident is None or ident in _SHADOWED:
         return
-    data = _upstream_record(*ident)
+    data = _upstream_record(ident[0], title, ident[2])
     upstream_id = data.get('tmdb_id') if isinstance(data, dict) else None
     if upstream_id is None and custom_id is None:
         return
@@ -157,7 +172,7 @@ def shadow(kind, title, year, custom_id, match_mode):
     if len(_SHADOWED) > 4096:
         _SHADOWED.clear()
     _log.info('metadata shadow identity=%s/%s/%s custom=%s upstream=%s match_mode=%s agree=%s',
-              ident[0], ident[1], ident[2], custom_id, upstream_id, match_mode,
+              ident[0], title, ident[2], custom_id, upstream_id, match_mode,
               'yes' if custom_id and custom_id == upstream_id else 'no')
 
 
@@ -165,3 +180,5 @@ def clear():
     _MEMORY.clear()
     _NEGATIVE.clear()
     _SHADOWED.clear()
+    for key in [k for k, v in _LOCKS.items() if not v.locked()]:
+        _LOCKS.pop(key, None)

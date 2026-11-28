@@ -1834,11 +1834,13 @@ def _log_play_shape(stage: str, guid: str, options: dict | None, request: Reques
         pass
 
 
-async def _try_local_playback(guid: str,request: Request,*,options=None):
+async def _try_local_playback(guid: str,request: Request,*,options=None,selection=None):
+    """options：原样转给原生 play/info 的选项（仅 play/info 传）；
+    selection：只用于判断是否显式选了在线线路的请求字段（默认同 options）。"""
     credential=fnusers.token_from_request(request)
     if not credential:return None
     # custom: 用户显式选了在线线路时，本地优先绝不接管（只接管未指定来源的初始播放）。
-    reason=explicit_online_selection(guid,options)
+    reason=explicit_online_selection(guid,options if selection is None else selection)
     if reason:
         _log.info('local-play skip guid=%s reason=explicit_online:%s',_short(guid),reason)
         return None
@@ -3927,22 +3929,37 @@ async def item_detail(guid: str, request: Request):
 _COLD_STREAM_WAIT = 1.0
 
 
+_RESOURCE_STATE_TS: dict[str, tuple] = {}
+
+
 def _chart_resource_status(guid: str) -> dict:
     """榜单条目资源状态（只读，不触发查源）：pending / ready / unavailable。
 
-    revision 由已绑定线路及各线路集数派生：首个来源写入、新来源合并、集数变化都会改变。"""
+    revision 由「启用来源签名 + 各线路名、集数与地址摘要」派生：首个来源写入、新来源合并、
+    集数或地址变化、启用来源配置变化都会改变。updated_at 是状态或 revision 最近一次
+    真正变化的时间（进程内记录），不是本次查询时间。"""
     bound = store.get_title_by_guid(guid)
     ready = bool(bound and _chart_binding_matches(guid, bound))
     collecting = guid in _chart_resolving
     state = "ready" if ready else "pending" if collecting else "unavailable"
     revision = ""
     if ready:
+        lines = (bound or {}).get("lines", {}) or {}
+        digest = {name: [len(eps), hashlib.sha256("\n".join(
+            str((e or {}).get("url") or "") for e in eps).encode()).hexdigest()[:12]]
+            for name, eps in lines.items()}
         revision = hashlib.sha256(json.dumps(
-            {k: len(v) for k, v in (bound or {}).get("lines", {}).items()},
-            sort_keys=True).encode()).hexdigest()[:16]
+            {"sig": _visit_source_signature(), "lines": digest},
+            sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
+    previous = _RESOURCE_STATE_TS.get(guid)
+    if previous is None or previous[:2] != (state, revision):
+        previous = (state, revision, int(time.time()))
+        _RESOURCE_STATE_TS[guid] = previous
+        while len(_RESOURCE_STATE_TS) > 2048:
+            _RESOURCE_STATE_TS.pop(next(iter(_RESOURCE_STATE_TS)))
     return {"state": state, "collecting": collecting, "revision": revision,
             "retry_after_ms": 800 if state == "pending" else 0,
-            "updated_at": int(time.time())}
+            "updated_at": previous[2]}
 
 
 @app.get('/v/api/ext/resource-state/{guid}')
@@ -4119,7 +4136,27 @@ async def stream_list_post(request: Request):
     guid = str(body.get("guid") or body.get("item_guid") or "")
     if not guid:
         return await forward_upstream(request)
-    return await _stream_list_impl(guid, request)
+    # custom: POST 体里的选线字段（line/bitrate/带线路 media_guid）与 play/info 一样参与
+    # 显式在线选择判断；判断规则不变，只是不再丢字段。
+    return await _stream_list_impl(guid, request,
+                                   options=body if isinstance(body, dict) else None)
+
+
+def _spawn_relay_prewarm(target: dict, request: Request):
+    """custom: 后台 relay 预热（单飞由 _ensure_relay_job 保证）；任务异常必须被消费。
+
+    原先直接 create_task 不取结果：ffmpeg 缺失或转封装失败时会出现
+    「Task exception was never retrieved」，并把真实原因淹没。这里记录 debug 日志。"""
+    task = asyncio.create_task(_ensure_relay_job(target, request))
+
+    def _done(fut: asyncio.Task) -> None:
+        if fut.cancelled():
+            return
+        exc = fut.exception()
+        if exc is not None:
+            _log.debug("relay prewarm failed: %s: %s", type(exc).__name__, exc)
+    task.add_done_callback(_done)
+    return task
 
 
 def _relay_job_media_end(j: dict) -> float:
@@ -4298,9 +4335,9 @@ def _apply_ios_relay_metadata(sl: dict, brief: dict, target: dict = None,
             f["size"] = estimated_size
 
 
-async def _stream_list_impl(guid: str, request: Request):
-    native=await _try_local_playback(guid,request)
-    _log_play_shape("stream/list", guid, None, request, origin="local" if native is not None else "online")
+async def _stream_list_impl(guid: str, request: Request, *, options: dict | None = None):
+    native=await _try_local_playback(guid,request,selection=options)
+    _log_play_shape("stream/list", guid, options, request, origin="local" if native is not None else "online")
     if native is not None:
         return JSONResponse({"code":0,"msg":"","data":native["streamData"]},headers={"Cache-Control":"no-store"})
     # A synthetic CMS season has no official-backend media identity. Reuse its
@@ -4478,7 +4515,7 @@ async def _stream_list_impl(guid: str, request: Request):
             _tb = store.get_title_by_guid(target.get("online_guid", "")) or {}
             _apply_ios_relay_metadata(sl, _tb, target, request)
             try:
-                asyncio.create_task(_ensure_relay_job(target, request))
+                _spawn_relay_prewarm(target, request)
             except Exception:  # noqa: BLE001
                 pass
     return JSONResponse({"code": 0, "msg": "", "data": sl})
@@ -5006,7 +5043,7 @@ async def play_info(request: Request):
                 # iOS 走 MKV relay：详情页即启动 ffmpeg remux，把转封装等待前移到
                 # 用户浏览详情阶段，掩盖首次 Range 的起播延迟（单飞，不重复启动）。
                 if _guess_wrapper(target)[1]:
-                    asyncio.create_task(_ensure_relay_job(target, request))
+                    _spawn_relay_prewarm(target, request)
         except Exception:
             _log.debug("iOS play/info relay prewarm failed", exc_info=True)
 
@@ -5420,7 +5457,7 @@ async def stream_post(request: Request):
         _b = store.get_title_by_guid(target["online_guid"]) or {}
         _apply_ios_relay_metadata(sl, _b, target, request)
         try:
-            asyncio.create_task(_ensure_relay_job(target, request))
+            _spawn_relay_prewarm(target, request)
         except Exception:  # noqa: BLE001
             pass
     quals = _qualities(target)
@@ -7209,7 +7246,7 @@ async def play_play(request: Request):
                                     session=str(body.get("play_link") or ""))
             # 预热：提前 remux 首段掩盖起播延迟（有界后台任务，TTL 自动清理）。
             try:
-                asyncio.create_task(_ensure_relay_job(target, request))
+                _spawn_relay_prewarm(target, request)
             except Exception:  # noqa: BLE001
                 pass
         else:
