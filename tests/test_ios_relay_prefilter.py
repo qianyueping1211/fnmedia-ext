@@ -352,5 +352,25 @@ class DirectSiblingTests(Base):
         self.assertEqual(got["line"], SHARE["line"])
 
 
+class EffectiveTargetTests(Base):
+    def test_disabled_source_is_replaced_for_stream_and_range(self):
+        with patch.object(app, "_episode_candidates", return_value=[dict(GOOD)]), \
+                patch.object(app.sourcechoice, "line_enabled",
+                             side_effect=lambda ln: not str(ln).startswith("lzi::")):
+            got = app._effective_play_target(dict(SHARE), req(""))
+        self.assertEqual(got["line"], GOOD["line"])
+
+    def test_ios_share_line_becomes_sibling_in_stream(self):
+        with patch.object(app, "_episode_candidates", return_value=[dict(SHARE), dict(LZM3U8)]), \
+                patch.object(app.sourcechoice, "line_enabled", return_value=True):
+            got = app._effective_play_target(dict(SHARE), req(""))
+        self.assertEqual(got["line"], LZM3U8["line"])
+
+    def test_fixed_line_is_kept(self):
+        fixed = dict(SHARE, _fixed_line=True)
+        with patch.object(app.sourcechoice, "line_enabled", return_value=False):
+            self.assertIs(app._effective_play_target(fixed, req("")), fixed)
+
+
 if __name__ == "__main__":
     unittest.main()

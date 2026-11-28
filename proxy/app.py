@@ -5321,7 +5321,8 @@ async def stream_post(request: Request):
     import json
     body = json.loads(await request.body() or b"{}")
     mg = body.get("media_guid", "")
-    target = _fixed_media_target(mg, request) or store.resolve_media_guid(mg)
+    target = _fixed_media_target(mg, request) or _effective_play_target(
+        store.resolve_media_guid(mg), request)
     if not target and chart_guid_by_media(mg):
         # 网页播放器会在进入播放页前连续请求 stream；这里必须瞬时返回，不能等待搜源，
         # 否则三个请求串起来仍会把用户留在海报墙。真实匹配推迟到播放器请求 preset。
@@ -5490,7 +5491,8 @@ async def media_range(mg: str, request: Request):
     T4 直接流式交付，保留 Range 和线路选择；CMS 引导到既有代理（302）。
     非在线 mg 原样流式透传官方。
     """
-    target = _fixed_media_target(mg, request) or store.resolve_media_guid(mg)
+    target = _fixed_media_target(mg, request) or _effective_play_target(
+        store.resolve_media_guid(mg), request)
     chart_g = "" if target else chart_guid_by_media(mg)
     if not target and chart_g:
         # 无论匹配中、快源未命中还是已确认无源，都【绝不返回 503】（会弹“播放出错”）：
@@ -8471,6 +8473,19 @@ def _ios_direct_sibling(picked, request):
 
 
 _IOS_SIBLING_LOGGED: set = set()
+
+
+def _effective_play_target(target, request):
+    """custom: stream / media/range 直接取索引记录时也套用与 _pick_episode 相同的规则：
+    已停用资源站的线路换成首条启用线路，iOS 分享页线路换同站直链线。
+    固定线路卡、T4、网盘、小雅保持原样。找不到启用线路时返回原 target（由下游报错）。"""
+    if not target or target.get("t4") or target.get("pan") or target.get("_fixed_line"):
+        return target
+    try:
+        enabled = _enabled_target(target, request) or target
+        return _ios_direct_sibling(enabled, request) or enabled
+    except Exception:  # noqa: BLE001
+        return target
 
 
 def _enabled_target(picked, request):
