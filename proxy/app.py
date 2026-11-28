@@ -5260,8 +5260,9 @@ def _line_of_bitrate(br, lines: list[str]) -> str | None:
 def _qualities(target: dict) -> list[dict]:
     """把每条播放线路表达成播放器「清晰度」菜单里的一个可选项。"""
     lines = _line_choices(target)
-    # 全局追加网盘线后，只要总选项≥2 就给菜单（含“只有一条 CMS + 网盘”的情况）。
-    if len(lines) < 2:
+    # custom: 只有一个资源站时也返回这一项。返回空列表会让网页播放器的「视频质量」
+    # 菜单一直显示“视频信息解析中…”并每 3 秒重拉 stream（T4 单线早已如此处理）。
+    if not lines:
         return []
     out = []
     for t in lines:
