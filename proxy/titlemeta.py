@@ -9,6 +9,7 @@ import httpx
 import re
 from collections import OrderedDict
 import artcache
+import tmdbbinding
 import episodeart
 import tmdbseries
 from displaytext import plain
@@ -64,6 +65,31 @@ def _credits(data,kind):
     return people
 
 
+async def _movie_id(client,title,year):
+    """电影 TMDb ID：统一绑定 → 上游严格校验候选 → 本分支严格搜索（单飞）。"""
+    ident=tmdbbinding.identity('movie',title,year)
+    if ident is None:return None
+    async with tmdbbinding.lock(ident):
+        bound=await tmdbbinding.get('movie',title,year)
+        if bound:return bound['tmdb_id']
+        if tmdbbinding.negative('movie',title,year):return None
+        generation=artcache._generation
+        upstream=tmdbbinding.upstream_candidate('movie',title,year)
+        if upstream:
+            await tmdbbinding.put('movie',title,year,upstream,'upstream_verified',generation=generation)
+            return upstream
+        r=await client.get(episodeart._BASE+'/search/movie',params={'query':title,'primary_release_year':year,'language':'zh-CN'})
+        r.raise_for_status()
+        matches={row['id'] for row in r.json().get('results',[]) if isinstance(row,dict) and isinstance(row.get('id'),int) and row['id']>0
+            and str(row.get('release_date') or '')[:4]==year
+            and any(episodeart._norm(name)==episodeart._norm(title) for name in (row.get('title'),row.get('original_title')) if name)}
+        identifier=next(iter(matches)) if len(matches)==1 else None
+        if identifier:await tmdbbinding.put('movie',title,year,identifier,'strict',generation=generation)
+        else:tmdbbinding.mark_negative('movie',title,year,'ambiguous' if len(matches)>1 else 'no_strict_match')
+        tmdbbinding.shadow('movie',title,year,identifier,'strict' if identifier else 'miss')
+        return identifier
+
+
 async def _load(identity):
     saved=await artcache.get(('title-detail-v1',identity))
     if saved:
@@ -75,13 +101,7 @@ async def _load(identity):
     if client is None:return {}
     kind,title,year=identity;generation=artcache._generation
     if kind=='tv':identifier=await episodeart._series_id(client,title,year)
-    else:
-        r=await client.get(episodeart._BASE+'/search/movie',params={'query':title,'primary_release_year':year,'language':'zh-CN'})
-        r.raise_for_status()
-        matches={row['id'] for row in r.json().get('results',[]) if isinstance(row,dict) and isinstance(row.get('id'),int) and row['id']>0
-            and str(row.get('release_date') or '')[:4]==year
-            and any(episodeart._norm(name)==episodeart._norm(title) for name in (row.get('title'),row.get('original_title')) if name)}
-        identifier=next(iter(matches)) if len(matches)==1 else None
+    else:identifier=await _movie_id(client,title,year)
     if not identifier:return {}
     mapped=await tmdbseries.binding(title,year,identifier) if kind=='tv' else None
     raw=tmdbseries.detail(title,year) if mapped else None
@@ -93,7 +113,11 @@ async def _load(identity):
     # Validate the detail response as well as the search result.
     if mapped:
         if not tmdbseries.valid(raw,mapped):return {}
-    elif raw.get('id')!=identifier or str(date or '')[:4]!=year or not any(episodeart._norm(name)==episodeart._norm(title) for name in names if name):return {}
+    elif raw.get('id')!=identifier or str(date or '')[:4]!=year or not any(episodeart._norm(name)==episodeart._norm(title) for name in names if name):
+        # 详情校验不过：作废该绑定，下次重新严格搜索，绝不展示猜测的数据
+        tmdbbinding._MEMORY.pop(tmdbbinding.identity(kind,title,year),None)
+        tmdbbinding.mark_negative(kind,title,year,'detail_mismatch')
+        return {}
     people=_credits(raw,kind);path=_path(raw.get('backdrop_path'))
     data={'identity':list(identity),'id':identifier,'backdrop':'https://image.tmdb.org/t/p/original'+path if path else '', 'persons':people,'overview':plain(raw.get('overview'))}
     if mapped:
@@ -193,7 +217,7 @@ async def stop():
     tasks=list(_PENDING.values())
     for task in tasks:task.cancel()
     await asyncio.gather(*tasks,return_exceptions=True)
-    _PENDING.clear();_MEMORY.clear()
+    _PENDING.clear();_MEMORY.clear();tmdbbinding.clear()
 
 
 async def person(guid,*,detail=True):

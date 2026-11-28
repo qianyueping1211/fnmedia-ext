@@ -12,6 +12,7 @@ import httpx
 import artsettings
 import artcache
 import tmdbseries
+import tmdbbinding
 
 _BASE='https://api.themoviedb.org/3'
 _CLIENT=None
@@ -189,20 +190,44 @@ def _norm(title):
 
 
 async def _series_id(client,title,year):
+    ident=tmdbbinding.identity('tv',title,year)
+    if ident is None:return await _series_id_unlocked(client,title,year)
+    # custom: 同一身份单飞，并发的剧照/简介/演员只搜索一次
+    async with tmdbbinding.lock(ident):
+        return await _series_id_unlocked(client,title,year)
+
+
+async def _series_id_unlocked(client,title,year):
     found,series_id=_cached(_TITLES,(title,year))
     if found:return series_id
-    saved=await artcache.get(('title',title,year)) if client is _CLIENT else None
+    persist=client is _CLIENT
+    generation=artcache._generation
+    # 1) 已验证的统一绑定（简介/演员/背景/剧照共用）
+    bound=await tmdbbinding.get('tv',title,year) if persist else None
+    if bound:
+        _remember(_TITLES,(title,year),bound['tmdb_id'],86400,128)
+        return bound['tmdb_id']
+    if persist and tmdbbinding.negative('tv',title,year):return None
+    saved=await artcache.get(('title',title,year)) if persist else None
     if saved:
         try:series_id=int(saved)
         except ValueError:series_id=None
         if series_id:
             _remember(_TITLES,(title,year),series_id,86400,128)
+            await tmdbbinding.put('tv',title,year,series_id,'strict',generation=generation)
             return series_id
-    generation=artcache._generation
-    mapped=await tmdbseries.binding(title,year,disk=client is _CLIENT)
+    mapped=await tmdbbinding_series(title,year,persist)
     if mapped:
         _remember(_TITLES,(title,year),mapped['id'],86400,128)
+        if persist:await tmdbbinding.put('tv',title,year,mapped['id'],'season_suffix',mapped_season=mapped.get('season'),generation=generation)
         return mapped['id']
+    # 2) 上游已缓存且通过本分支严格校验的 ID（不发请求）
+    upstream=tmdbbinding.upstream_candidate('tv',title,year) if persist else None
+    if upstream:
+        _remember(_TITLES,(title,year),upstream,86400,128)
+        await tmdbbinding.put('tv',title,year,upstream,'upstream_verified',generation=generation)
+        return upstream
+    # 3) 本分支严格搜索
     r=await client.get(_BASE+'/search/tv',params={'query':title,'first_air_date_year':year,'language':'zh-CN'})
     r.raise_for_status()
     matches={row['id'] for row in r.json().get('results',[]) if isinstance(row.get('id'),int) and row['id']>0
@@ -210,12 +235,25 @@ async def _series_id(client,title,year):
         and any(_norm(name)==_norm(title) for name in (row.get('name'),row.get('original_name')) if name)}
     series_id=next(iter(matches)) if len(matches)==1 else None
     strict=bool(series_id)
+    mode='strict'
     if not matches:
-        mapped=await tmdbseries.resolve(client,_BASE,title,year,persist=client is _CLIENT)
-        if mapped:series_id=mapped['id']
+        mapped=await tmdbseries.resolve(client,_BASE,title,year,persist=persist)
+        if mapped:series_id=mapped['id'];mode='season_suffix'
     _remember(_TITLES,(title,year),series_id,86400 if series_id else 900,128)
-    if strict and client is _CLIENT:await artcache.put(('title',title,year),str(series_id).encode(),generation)
+    if strict and persist:await artcache.put(('title',title,year),str(series_id).encode(),generation)
+    if persist:
+        if series_id:
+            await tmdbbinding.put('tv',title,year,series_id,mode,
+                                  mapped_season=(mapped or {}).get('season') if mode=='season_suffix' else None,
+                                  generation=generation)
+        else:
+            tmdbbinding.mark_negative('tv',title,year,'ambiguous' if len(matches)>1 else 'no_strict_match')
+        tmdbbinding.shadow('tv',title,year,series_id,mode if series_id else 'miss')
     return series_id
+
+
+async def tmdbbinding_series(title,year,persist):
+    return await tmdbseries.binding(title,year,disk=persist)
 
 
 def _still(data,season,episode):
@@ -352,7 +390,7 @@ async def clear_cache():
     await asyncio.gather(*tasks,return_exceptions=True)
     _PENDING.clear();_BACKGROUND.clear();_IMAGE_TASKS.clear();_SEASON_TASKS.clear()
     await tmdbseries.stop()
-    _IMAGES.clear();_TITLES.clear()
+    _IMAGES.clear();_TITLES.clear();tmdbbinding.clear()
     epoch=await artcache.call('clear')
     if epoch is None:raise OSError('Artwork cache could not be cleared')
     _EPOCH=epoch
