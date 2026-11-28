@@ -24,7 +24,16 @@
 5. `custom: 适配上游 vX` — 每次迁移时为兼容上游新行为追加的修正；
 6. `custom: 分支维护工具` — 本目录。
 
-## 2. 上游更新后的迁移步骤
+## 2. 发布与插件内更新
+
+插件「关于与更新 → 版本更新」检查的是 **本仓库（qianyueping1211/fnmedia-ext）的 Release**：
+
+- 版本号 `上游版本-custom.N`，比较规则：`1.4.1-beta.1 < …-custom.1 < …-custom.2 < 1.4.1-beta.2`；
+- 原作者仓库出了新版时只显示黄色提示「需先迁移」，不提供安装按钮，避免被原版覆盖；
+- 发布：把 `custom/REVISION` 加 1 并提交，然后运行 `custom/publish_release.sh "更新说明"`
+  （自动打包、打 tag、创建 Release、上传 `.fpk` 和 `.sha256`）。
+
+## 3. 上游更新后的迁移步骤
 
 ```bash
 # 一次性：在你本地的 fnmedia-ext 仓库里
@@ -35,7 +44,8 @@ custom/rebase-upstream.sh            # 默认迁移到上游最新 tag；也可�
 #   ↳ 冲突时会停下，按提示解决后：git add … && git rebase --continue
 #   ↳ 然后：custom/rebase-upstream.sh --after-rebase v1.5.0   （只跑测试对比）
 git branch -f custom/main custom/v1.5.0
-python3 custom/build_local_fpk.py   # → dist/fnmedia-ext-1.5.0-custom.1.fpk
+echo 1 > custom/REVISION && git commit -am 'custom: v1.5.0 修订 1'
+custom/publish_release.sh "迁移到上游 v1.5.0"   # 插件内即可检测到更新
 ```
 
 脚本做的事：拉上游 → 找出 `custom/main` 当前基于哪个上游 tag → 用
@@ -68,7 +78,7 @@ PYTHON=.venv/bin/python custom/rebase-upstream.sh
 - **播放链路**（`main/preset/seg`、竞速、默认线、故障切换）：先读
   `docs/PLAYBACK_BASELINE.md`，见下文第 4 节的已知偏离。
 
-## 3. 功能对照：哪些上游后来也做了
+## 4. 功能对照：哪些上游后来也做了
 
 对比基准：本分支 1.0.30 功能 vs 上游 v1.0.0 → v1.4.1-beta.1（2026-11-24）的代码。
 
@@ -106,7 +116,7 @@ PYTHON=.venv/bin/python custom/rebase-upstream.sh
 | 「动漫新番」改名「热门动漫」 | `charts.py`、`admin_ui.py` |
 | 原生 Web 页适配：默认数字选集、背景裁切、2 秒超时单次重试、路由切换取消旧请求（fail-open） | `webdisplay.py` |
 
-## 4. 已知偏离与风险（迁移时请重点看）
+## 5. 已知偏离与风险（迁移时请重点看）
 
 0. 本分支移除了「关于与更新」页的「支持项目」打赏卡片（相应修改了上游测试
    `test_about_page_order_without_donation_card`）。上游若调整该卡片，rebase 时这里会冲突，保持删除即可。

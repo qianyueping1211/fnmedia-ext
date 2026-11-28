@@ -760,7 +760,7 @@ pre.log{max-height:240px;overflow:auto;background:#211f1b;color:#e9e4dc;border-r
               <option value="stable">正式版（稳定）</option>
               <option value="beta">Beta 版（尝鲜）</option>
             </select>
-            <span class="hint" id="updChannelTip">Moo 商店只推正式版；Beta 经 GitHub 更新</span>
+            <span class="hint" id="updChannelTip">安装包来自 qianyueping1211/fnmedia-ext 的 Release；原作者新版本仅提示</span>
           </div>
           <div id="updBody" class="muted">正在检查更新…</div>
           <div id="updActions" style="display:none;gap:8px;flex-wrap:wrap;align-items:center">
@@ -923,7 +923,9 @@ $$("[data-page]").forEach(b=>b.addEventListener("click",()=>switchPage(b.dataset
 /* ---------- 版本更新 ---------- */
 let UPD_TIMER=null;
 function $u(id){return document.getElementById(id);}
-function updEdLabel(ed){return "统一版";}
+function updEdLabel(ed){return "自定义版";}
+// custom: 上游（原作者）有新版本时仅提示，需先迁移自定义分支再发布，不能直接安装。
+function updUpstreamTip(u){if(!u||!u.upstream_newer)return "";return '<div class="hint sm" style="margin-top:6px;color:var(--warn,#b45309)">原作者已发布 v'+esc(u.upstream_version)+'，需先把自定义功能迁移到新版本并发布后，才会出现在这里。请勿直接安装原版，否则自定义功能会被覆盖。</div>';}
 async function loadUpdate(force){
   const rf=$u("updRefresh"),body=$u("updBody");
   if(force){
@@ -973,17 +975,17 @@ function renderUpdate(r){
     actions.style.display="flex";btn.style.display="none";prog.style.display="none";return;
   }
   if(u && u.update_available){
-    const edTip="（统一版）";
+    const edTip="（自定义版）";
     const size=u.asset_size?` · ${(u.asset_size/1048576).toFixed(1)}MB`:"";
     body.innerHTML='<div><span style="color:var(--ok,#16a34a);font-weight:600">发现新版本 v'+esc(u.version)+edTip+'</span>'+size+'</div>'
-      +'<div class="muted sm" style="white-space:pre-wrap;margin-top:6px;max-height:180px;overflow:auto">'+esc((u.notes||"").slice(0,1200))+'</div>';
+      +'<div class="muted sm" style="white-space:pre-wrap;margin-top:6px;max-height:180px;overflow:auto">'+esc((u.notes||"").slice(0,1200))+'</div>'+updUpstreamTip(u);
     actions.style.display="flex";btn.style.display="";btn.disabled=false;btn.textContent="立即更新到 v"+u.version;
     prog.style.display="none";
   }else{
     const v=u&&u.version?("v"+u.version):"";
     const lc=r.last_check?(' · 上次检查 ' + new Date(r.last_check*1000).toLocaleString()):"";
-    body.innerHTML='<span style="color:var(--muted,#666)">已是最新版本'+(v?"（GitHub 最新 "+v+"）":"")+'。</span>'
-      +'<div class="hint sm" style="margin-top:4px">'+lc+'</div>';
+    body.innerHTML='<span style="color:var(--muted,#666)">已是最新版本'+(v?"（自定义分支最新 "+v+"）":"")+'。</span>'
+      +'<div class="hint sm" style="margin-top:4px">'+lc+'</div>'+updUpstreamTip(u);
     actions.style.display="flex";btn.style.display="none";prog.style.display="none";
   }
 }

@@ -35,8 +35,12 @@ try:
 except Exception:  # pragma: no cover
     features = None
 
-REPO_SLUG = "yujian0815/fnmedia-ext"
+# custom: 安装包来自自定义分支自己的 Release（上游 + 本分支功能），而非原作者仓库。
+# 原作者仓库只用于提示「上游有新版本，需先迁移」，绝不从那里下载安装。
+REPO_SLUG = "qianyueping1211/fnmedia-ext"
 API_BASE = f"https://api.github.com/repos/{REPO_SLUG}/releases"
+UPSTREAM_SLUG = "yujian0815/fnmedia-ext"
+UPSTREAM_API = f"https://api.github.com/repos/{UPSTREAM_SLUG}/releases"
 # 检查结果缓存时长（秒）：避免频繁打 GitHub，也让管理页打开即时。
 CHECK_TTL = 30 * 60
 # 后台启动后首次检查延迟 + 周期间隔。
@@ -184,12 +188,23 @@ def _version_key(tag: str) -> tuple:
     major = int(m.group(1)) if m else 0
     minor = int(m.group(2)) if m and m.group(2) is not None else 0
     patch = int(m.group(3)) if m and m.group(3) is not None else 0
+    # custom: 「-custom.N」是同一上游版本上的自定义修订号，排在最后一位比较：
+    # 1.4.1-beta.1 < 1.4.1-beta.1-custom.1 < 1.4.1-beta.1-custom.2 < 1.4.1-beta.2。
+    cm = re.search(r"[.\-+]custom[.\-]?(\d+)", t, re.I)
+    custom = int(cm.group(1)) if cm else 0
+    if cm:
+        t = t[:cm.start()]
     pre = re.search(r"(alpha|beta|rc)[.\-]?(\d*)", t, re.I)
     if pre:
         rank = {"alpha": 0, "beta": 1, "rc": 2}.get(pre.group(1).lower(), 1)
         num = int(pre.group(2)) if pre.group(2) else 0
-        return (major, minor, patch, 0, rank, num)
-    return (major, minor, patch, 1, 0, 0)
+        return (major, minor, patch, 0, rank, num, custom)
+    return (major, minor, patch, 1, 0, 0, custom)
+
+
+def _upstream_key(tag: str) -> tuple:
+    """去掉自定义修订号后的上游版本，用于判断上游是否出了新版。"""
+    return _version_key(tag)[:6]
 
 
 def _get_channel() -> str:
@@ -202,7 +217,7 @@ def _get_channel() -> str:
         return "stable"
 
 
-def _fetch_release_sync() -> dict | None:
+def _fetch_release_sync(api_base: str = "") -> dict | None:
     """拉取最新 Release（同步，固定在工作线程执行，绝不阻塞事件循环）。
 
     注意不能只用 /releases/latest：GitHub 的 latest 端点会跳过 prerelease，
@@ -221,7 +236,7 @@ def _fetch_release_sync() -> dict | None:
             if proxy:
                 kwargs["proxy"] = proxy
             with httpx.Client(**kwargs) as client:
-                r = client.get(f"{API_BASE}?per_page=20")
+                r = client.get(f"{api_base or API_BASE}?per_page=20")
                 if r.status_code != 200:
                     raise RuntimeError(f"GitHub 返回 {r.status_code}")
                 releases = r.json()
@@ -292,6 +307,17 @@ def check_sync(force: bool = False) -> dict:
         cur = current_version()
         info["current_version"] = cur
         info["update_available"] = is_newer(info["version"], cur)
+        # custom: 仅提示，不提供安装——上游新版需先迁移自定义分支再发布。
+        info["upstream_version"] = ""
+        info["upstream_newer"] = False
+        try:
+            up = _fetch_release_sync(UPSTREAM_API)
+            uv = (up or {}).get("tag_name", "").lstrip("vV")
+            if uv:
+                info["upstream_version"] = uv
+                info["upstream_newer"] = _upstream_key(uv) > _upstream_key(cur)
+        except Exception:  # noqa: BLE001
+            pass
         with _LOCK:
             _STATE.update(info=info, last_check=now, last_error="",
                           status="idle", progress="")
