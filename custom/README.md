@@ -29,6 +29,9 @@
 插件「关于与更新 → 版本更新」检查的是 **本仓库（qianyueping1211/fnmedia-ext）的 Release**：
 
 - 版本号 `上游版本-custom.N`，比较规则：`1.4.1-beta.1 < …-custom.1 < …-custom.2 < 1.4.1-beta.2`；
+- 飞牛应用中心只比较 manifest 版本（三段数字），打包时编码为 `主.次.(补丁×1000+N)`，如
+  `1.4.1-beta.1-custom.5` → `1.4.1005`。**N（`custom/REVISION`）是全局递增计数器，迁移上游
+  版本时也不归零**，否则飞牛会提示“已有相同/更高版本”；
 - 原作者仓库出了新版时只显示黄色提示「需先迁移」，不提供安装按钮，避免被原版覆盖；
 - **发布（自动）**：把 `custom/REVISION` 加 1，提交并推送到 `custom/main`。
   GitHub Actions（`.github/workflows/custom-release.yml`）会自动打包、创建 tag 与 Release，
@@ -47,7 +50,7 @@ custom/rebase-upstream.sh            # 默认迁移到上游最新 tag；也可�
 #   ↳ 冲突时会停下，按提示解决后：git add … && git rebase --continue
 #   ↳ 然后：custom/rebase-upstream.sh --after-rebase v1.5.0   （只跑测试对比）
 git branch -f custom/main custom/v1.5.0
-echo 1 > custom/REVISION && git commit -am 'custom: v1.5.0 修订 1'
+echo $(( $(cat custom/REVISION) + 1 )) > custom/REVISION && git commit -am 'custom: 迁移到 v1.5.0'   # 修订号只增不减
 git push origin custom/main          # Actions 自动发布 v1.5.0-custom.1，插件内即可更新
 ```
 

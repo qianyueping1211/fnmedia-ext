@@ -9,7 +9,8 @@ wizard/ui 骨架），只是用 Python 完成归档，产物结构与官方 FPK 
     manifest.checksum = md5(app.tgz)
 
 版本号 = 上游 VERSION + "-custom.<custom/REVISION>"，只写入暂存副本，不改工作树，
-因此以后 rebase 上游时 VERSION 永远不会冲突。
+因此以后 rebase 上游时 VERSION 永远不会冲突。manifest 版本见 manifest_version()：
+飞牛只比较它，必须每次发布都递增，所以 REVISION 是全局计数器、永不归零。
 
 用法：python3 custom/build_local_fpk.py [--out dist] [--revision N]
 """
@@ -105,6 +106,23 @@ def _tar_dir(tf: tarfile.TarFile, base: Path, arc_prefix: str = "") -> None:
             tf.addfile(info)
 
 
+def manifest_version(upstream_ver: str, rev: str) -> str:
+    """飞牛应用中心只比较 manifest 的 version（三段数字），必须每次递增。
+
+    编码：主.次.(补丁×1000 + 修订号)，修订号 custom/REVISION 为全局递增计数器（迁移上游
+    版本时也不归零，范围 1–999）。例：1.4.1 + 修订 5 → 1.4.1005；之后上游 1.4.2 + 修订 6
+    → 1.4.2006；上游 1.5.0 + 修订 7 → 1.5.7。beta 转正式（1.4.1-beta.1 → 1.4.1）也因修订
+    号递增而递增。"""
+    m = re.match(r"(\d+)\.(\d+)\.(\d+)", upstream_ver)
+    if not m:
+        raise SystemExit(f"无法解析上游版本号：{upstream_ver}")
+    n = int(rev)
+    if not 1 <= n <= 999:
+        raise SystemExit(f"custom/REVISION 必须在 1–999 之间：{rev}")
+    major, minor, patch = (int(x) for x in m.groups())
+    return f"{major}.{minor}.{patch * 1000 + n}"
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=str(ROOT / "dist"))
@@ -114,7 +132,7 @@ def main() -> int:
     upstream_ver = (ROOT / "VERSION").read_text(encoding="utf-8").split()[0]
     rev = args.revision or (ROOT / "custom" / "REVISION").read_text().strip() or "1"
     version = f"{upstream_ver}-custom.{rev}"
-    manifest_ver = re.match(r"\d+\.\d+\.\d+", upstream_ver).group(0)
+    manifest_ver = manifest_version(upstream_ver, rev)
 
     work = Path(tempfile.mkdtemp(prefix="fnmedia-fpk-"))
     try:
