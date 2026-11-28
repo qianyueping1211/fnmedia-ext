@@ -6496,6 +6496,115 @@ async def _relay_index_worker(j: dict):
                        os.path.basename(j.get("path", "")))
 
 
+# ---- custom: iPhone 不支持的 AAC 规格（AAC-LTP/Main/SSR）按资源站学习并转码音频 ----
+_IOS_AAC_OK = {"LC", "HE-AAC", "HE-AACv2", "LD", "ELD"}
+_RELAY_AUDIO_FIX_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                     "state", "relay_audio_fix.json")
+
+
+def _load_audio_fix() -> dict:
+    try:
+        with open(_RELAY_AUDIO_FIX_PATH, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+_RELAY_AUDIO_FIX: dict = _load_audio_fix()
+
+
+def _relay_audio_fix_needed(target: dict) -> bool:
+    prov = _line_provider((target or {}).get("line"))
+    return bool(prov and prov in _RELAY_AUDIO_FIX)
+
+
+def _mark_relay_audio_fix(prov: str, profile: str) -> None:
+    if not prov or prov in _RELAY_AUDIO_FIX:
+        return
+    _RELAY_AUDIO_FIX[prov] = {"profile": profile, "since": int(time.time())}
+    try:
+        os.makedirs(os.path.dirname(_RELAY_AUDIO_FIX_PATH), exist_ok=True)
+        tmp = _RELAY_AUDIO_FIX_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(_RELAY_AUDIO_FIX, fh, ensure_ascii=False)
+        os.replace(tmp, _RELAY_AUDIO_FIX_PATH)
+    except OSError:
+        pass
+
+
+def _spawn_bg(coro) -> None:
+    def _done(t: asyncio.Task) -> None:
+        if not t.cancelled() and t.exception() is not None:
+            _log.debug("background task failed", exc_info=t.exception())
+    try:
+        asyncio.create_task(coro).add_done_callback(_done)
+    except RuntimeError:
+        coro.close()
+
+
+async def _relay_audio_profile(path: str) -> tuple[str, str]:
+    """读本地 relay 文件头的首条音轨 (codec, profile)；读不到返回 ("", "")。"""
+    try:
+        p = await asyncio.create_subprocess_exec(
+            "ffprobe", "-v", "error", "-select_streams", "a:0",
+            "-show_entries", "stream=codec_name,profile", "-of", "json", path,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+        out, _ = await asyncio.wait_for(p.communicate(), timeout=5)
+        streams = (json.loads(out or b"{}").get("streams") or [])
+        if streams:
+            return (str(streams[0].get("codec_name") or ""),
+                    str(streams[0].get("profile") or ""))
+    except Exception:  # noqa: BLE001
+        pass
+    return "", ""
+
+
+async def _relay_audio_check(j: dict, target: dict) -> None:
+    """relay 起来后读本地文件头检查音频规格；iPhone 不支持时记下该资源站，并在尚未交付
+    真实字节时用同一代际重启为“视频直拷 + 音频转 AAC-LC”，客户端 URL 不变。"""
+    path = j["path"]
+    loop = asyncio.get_event_loop()
+    end = loop.time() + 15
+    codec = profile = ""
+    while loop.time() < end:
+        try:
+            size = os.path.getsize(path)
+        except OSError:
+            size = 0
+        if size >= 4096:
+            codec, profile = await _relay_audio_profile(path)
+            if codec:
+                break
+        if j["proc"].returncode is not None and size < 4096:
+            return
+        await asyncio.sleep(0.4)
+    if codec != "aac" or not profile or profile in _IOS_AAC_OK:
+        return
+    prov = _line_provider(target.get("line"))
+    _mark_relay_audio_fix(prov, profile)
+    key = j.get("key")
+    real = int(j.get("delivered") or 0) > int(j.get("compatible_delivered") or 0)
+    _log.warning("iOS relay 音频 AAC-%s iPhone 不支持，资源站 %s 改为音频转码 restart=%s",
+                 profile, prov or "-", int(not real))
+    spawn_target = j.get("spawn_target")
+    if real or not key or spawn_target is None:
+        return
+    async with _RELAY_LOCK:
+        if _RELAY_JOBS.get(key) is not j:
+            return
+        gen = str(j.get("generation") or "")
+        keep = {k: j.get(k) for k in ("autofail", "mg") if j.get(k) is not None}
+        _relay_drop(key)
+        if gen:
+            _RELAY_RESERVED_GENERATION[key] = gen
+    try:
+        nj = await _ensure_relay_job(dict(spawn_target), None)
+        nj.update(keep)
+    except Exception as exc:  # noqa: BLE001
+        _log.warning("iOS relay audio-fix restart failed: %r", exc)
+
+
 class RelayUnresolved(ValueError):
     """播放页/分享页没能解析出真实媒体地址（不能交给 ffmpeg）。"""
 
@@ -6522,6 +6631,7 @@ async def _ensure_relay_job(target: dict, request: Request = None) -> dict:
     target = dict(target, _relay_start=resume)
     key = _relay_key(target)
     requested_key = key
+    entry_target = target  # custom: 音频修正重启时用同一 key 重新生成
     full_key = _RELAY_RESUME_FALLBACK.get(requested_key)
     if full_key:
         # 映射不随文件TTL失效：full被清理后也只能在同URL下重建full。
@@ -6656,6 +6766,10 @@ async def _ensure_relay_job(target: dict, request: Request = None) -> dict:
                 urllib.parse.urlsplit(str(target["url"])).path):
             cmd += ["-f", "hls"]
         cmd += ["-i", target["url"], "-c", "copy"]
+        audio_fix = _relay_audio_fix_needed(target)
+        if audio_fix:
+            # custom: 该资源站音频是 iPhone 不支持的 AAC 规格（如 AAC-LTP），只转音频为 AAC-LC。
+            cmd += ["-c:a", "aac", "-b:a", "192k"]
         if resume:
             # fncache续播需要零基时间轴：输入仍跳到全片resume，输出从0开始。
             cmd += ["-avoid_negative_ts", "make_zero"]
@@ -6696,6 +6810,12 @@ async def _ensure_relay_job(target: dict, request: Request = None) -> dict:
              "index_lock": threading.Lock()}
         _RELAY_JOBS[key] = j
         j["index_task"] = asyncio.create_task(_relay_index_worker(j))
+        j["audio_fix"] = audio_fix
+        if not audio_fix:
+            # 优先用已解析好的目标（真实媒体地址、-f hls 标记），重启时不再联网解析。
+            j["spawn_target"] = target if _relay_key(target) == key else (
+                entry_target if _relay_key(entry_target) == key else None)
+            _spawn_bg(_relay_audio_check(j, target))
         if resume:
             _log.info("iOS resume relay start=%ss path=%s", resume, os.path.basename(path))
         try:

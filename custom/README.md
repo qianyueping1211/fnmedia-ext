@@ -158,5 +158,8 @@ PYTHON=.venv/bin/python custom/rebase-upstream.sh
    - iOS 自动起播选线时，默认线若是分享/播放页且同资源站有 m3u8 直链线（如 `lzi::liangzi` →
      `lzi::lzm3u8`），从 play/info、stream 起就用直链线（`_ios_direct_sibling`），避免元数据与
      实际文件不一致导致 iOS 收到数据即退出；只影响 iOS，Web/TV 与固定线路卡不变。
+   - 音频规格：relay 启动后读本地文件头，若音频是 iPhone 不支持的 AAC 规格（LTP/Main/SSR，
+     如量子片源的 AAC-LTP），按资源站记入 `proxy/state/relay_audio_fix.json`，并在未交付真实字节时
+     以同一代际重启为“视频直拷 + 音频转 AAC-LC 192k”；之后该资源站一律音频转码。
    手动选线（无 auto/af）不换线，行为与上游一致。测试：`tests/test_ios_relay_failover.py`、
    `tests/test_ios_relay_prefilter.py`。
