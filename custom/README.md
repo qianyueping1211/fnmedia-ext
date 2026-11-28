@@ -36,6 +36,10 @@
 - **发布（自动）**：把 `custom/REVISION` 加 1，提交并推送到 `custom/main`。
   GitHub Actions（`.github/workflows/custom-release.yml`）会自动打包、创建 tag 与 Release，
   上传 `.fpk` 和 `.sha256`，约 1 分钟后插件内即可检测到；
+- **两个通道**：`custom/RELEASE_CHANNEL` 为 `beta`（默认）时发成**预发布**，只有插件里
+  「更新通道」选「测试版」才能检测到；为 `stable` 时直接发正式版；
+- **测试版转正式**：把已测好的 tag（如 `v1.4.1-beta.1-custom.9`）写进 `custom/PROMOTE`
+  推送，`custom-promote.yml` 会把该预发布改成正式版并设为 Latest（不重新打包，装的就是测过的包）；
 - 也可在本地用 `custom/publish_release.sh "更新说明"` 发布（需要 gh 已登录）；
 - 上游的 `moo-json.yml` 已限定只在原作者仓库运行，自定义发布不会改写你的 `main`。
 

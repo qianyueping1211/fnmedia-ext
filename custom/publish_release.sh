@@ -5,7 +5,7 @@
 # 用法：custom/publish_release.sh ["本次更新说明"]
 #   - 版本号 = 上游 VERSION + -custom.<custom/REVISION>，发布前请先把 REVISION 加 1 并提交；
 #   - 需要 gh 已登录且对仓库有写权限（gh auth status）；
-#   - Release 标记为正式版（非 prerelease），「正式版」通道也能收到。
+#   - custom/RELEASE_CHANNEL=beta 时发成预发布（仅「测试版」通道可见），stable 时发正式版。
 set -euo pipefail
 REPO="qianyueping1211/fnmedia-ext"
 cd "$(git rev-parse --show-toplevel)"
@@ -16,6 +16,8 @@ UP="$(awk 'NR==1{print $1}' VERSION)"
 REV="$(tr -d '[:space:]' < custom/REVISION)"
 VER="${UP}-custom.${REV}"
 TAG="v${VER}"
+CH="$(tr -d '[:space:]' < custom/RELEASE_CHANNEL 2>/dev/null || echo beta)"
+if [ "$CH" = "stable" ]; then PRE=false; LATEST=true; TITLE="$TAG"; else PRE=true; LATEST=false; TITLE="${TAG}（测试版）"; fi
 FPK="dist/fnmedia-ext-${VER}.fpk"
 
 if gh api "repos/${REPO}/releases/tags/${TAG}" >/dev/null 2>&1; then
@@ -43,8 +45,8 @@ gh api "repos/${REPO}/commits/${SHA}" --jq .sha >/dev/null 2>&1 || {
   echo "HEAD ${SHA} 还没推送到 ${REPO}，先 git push" >&2; exit 1; }
 
 ID="$(gh api "repos/${REPO}/releases" -X POST \
-  -f tag_name="$TAG" -f target_commitish="$SHA" -f name="$TAG" -F prerelease=false -F draft=false \
-  -f make_latest=true -F body=@dist/release-notes.md --jq .id)"
+  -f tag_name="$TAG" -f target_commitish="$SHA" -f name="$TITLE" -F prerelease=$PRE -F draft=false \
+  -f make_latest=$LATEST -F body=@dist/release-notes.md --jq .id)"
 for f in "$FPK" "$FPK.sha256"; do
   gh api -X POST -H "Content-Type: application/octet-stream" \
     "https://uploads.github.com/repos/${REPO}/releases/${ID}/assets?name=$(basename "$f")" \
