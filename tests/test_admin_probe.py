@@ -58,6 +58,7 @@ class AdminProbeTests(unittest.IsolatedAsyncioTestCase):
         d = r["data"]
         self.assertEqual(d["charts"][0]["title"], "交换生活的我们")
         self.assertIsNone(d["charts"][0]["bound"])
+        self.assertTrue(d["charts"][0]["cover"].startswith("/v/api/v1/sys/img/online/"))
         lz = d["sources"][0]
         self.assertEqual(lz["id"], "lz")
         self.assertFalse(lz["enabled"])

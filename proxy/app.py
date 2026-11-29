@@ -3741,6 +3741,12 @@ _PROBE_MAX_HITS = 3
 _PROBE_MAX_LINES = 3
 
 
+def _probe_img(url: str) -> str:
+    """管理页在 /v/ 下，图片要走插件能接到的 /v/api/v1/sys/img/online/ 前缀。"""
+    p = inj._poster(url or "")
+    return "/v/api/v1/sys/img" + p if p.startswith("/online/") else p
+
+
 def _probe_chart_rows(q: str) -> list[dict]:
     want = _norm_title(q)
     rows, seen = [], set()
@@ -3760,7 +3766,7 @@ def _probe_chart_rows(q: str) -> list[dict]:
                 state = "unknown"
             rows.append({
                 "guid": g, "title": it.get("title", ""), "year": it.get("year", ""),
-                "cat": cat, "cover": inj._poster(it.get("cover") or ""),
+                "cat": cat, "cover": _probe_img(it.get("cover") or ""),
                 "hidden": hiddentitles.is_hidden(it), "state": state,
                 "bound": ({"title": bound.get("title", ""), "year": bound.get("year", ""),
                            "lines": {k: len(v or []) for k, v in (bound.get("lines") or {}).items()}}
@@ -3832,7 +3838,7 @@ async def _probe_one_source(src: dict, q: str, year: str, request: Request) -> d
     row["total"] = len(found)
     for _r, t, exact in scored[:_PROBE_MAX_HITS]:
         hit = {"title": t.title, "year": t.year, "remarks": t.remarks, "exact": exact,
-               "type": t.type_name, "lines": []}
+               "type": t.type_name, "poster": _probe_img(t.poster), "lines": []}
         items = list((t.sources or {}).items())[:_PROBE_MAX_LINES]
         if items:
             hit["lines"] = list(await asyncio.gather(

@@ -1909,10 +1909,12 @@ async function runProbe(){
       let body;
       if(s.error)body='<span class="muted sm">'+esc(s.error)+'</span>';
       else if(!s.hits.length)body='<span class="muted sm">没有这个片名'+(s.total?'（返回 '+s.total+' 条其它结果）':'')+'</span>';
-      else body=s.hits.map(x=>'<div class="sm">'+(x.exact?'✅ ':'≈ ')+esc(x.title)+' '+esc(x.year||"")+' <span class="muted">'+esc(x.remarks||"")+'</span>'
-        +x.lines.map(l=>'<div class="muted sm" style="margin-left:14px">'+esc(l.line)+'：'+l.episodes+'集，第1集'
+      else body=s.hits.map(x=>'<div class="sm" style="display:flex;gap:10px;align-items:flex-start;margin-top:6px">'
+        +(x.poster?'<img src="'+esc(x.poster)+'" loading="lazy" referrerpolicy="no-referrer" style="width:46px;height:64px;object-fit:cover;border-radius:5px;flex:none">':'<div style="width:46px;height:64px;border-radius:5px;background:#8883;flex:none"></div>')
+        +'<div style="flex:1"><div>'+(x.exact?'✅ ':'≈ ')+esc(x.title)+' '+esc(x.year||"")+' <span class="muted">'+esc(x.type||"")+' '+esc(x.remarks||"")+'</span></div>'
+        +x.lines.map(l=>'<div class="muted sm">'+esc(l.line)+'：'+l.episodes+'集，第1集'
           +(l.ok?' <b style="color:#2e7d32">可播</b> '+l.ms+'ms':' <b style="color:#c62828">不可播</b>（'+esc(l.reason||"")+'）')
-          +(l.kind?' · '+esc(l.kind):'')+'</div>').join("")+'</div>').join("");
+          +(l.kind?' · '+esc(l.kind):'')+'</div>').join("")+'</div></div>').join("");
       return '<div class="subrow" style="display:block"><div>'+head+'</div>'+body+'</div>';};
     const playable=s=>s.hits.some(x=>x.lines.some(l=>l.ok));
     const group=(label,list)=>{
