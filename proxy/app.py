@@ -8364,13 +8364,46 @@ async def play_record_delete(request: Request):
                 ids = [x.get("item_guid") if isinstance(x, dict) else x for x in j]
     except Exception:
         ids = []
+    records = history.all()
+    known = {r.get("item_guid") for r in records}
     ids = [_normalize_history_guid(g) for g in ids
            if g and (_parse_line_item_guid(g) or _parse_line_season_guid(g)
-                     or store.get_title_by_guid(g) or store.get_episode(g))]
+                     or store.get_title_by_guid(g) or store.get_episode(g)
+                     or _normalize_history_guid(g) in known)]
     if ids:
-        history.delete(ids)
+        # custom: 「继续观看」把同一部剧的多集折叠成一张卡；删除这张卡要删掉整部剧的
+        # 所有集记录，否则下一集的记录会顶上来，看起来像没删掉。
+        by_guid = {r.get("item_guid"): r for r in records}
+        shows = set()
+        for g in ids:
+            ep = store.get_episode(g)
+            if ep:
+                shows.add(ep.get("online_guid") or g)
+            elif g in by_guid:
+                shows.add(_history_show_of(by_guid[g]))
+            else:
+                shows.add(g)
+        drop = list(ids) + [r.get("item_guid") for r in records
+                            if r.get("item_guid") and _history_show_of(r) in shows]
+        history.delete(list(dict.fromkeys(drop)))
         return JSONResponse({"code": 0, "msg": "", "data": True})
     return await forward_upstream(request)
+
+
+def _history_show_of(rec: dict) -> str:
+    """观看记录属于哪部片子（与 play/list 的折叠规则一致：剧集按 online_guid）。"""
+    ig = rec.get("item_guid", "") or ""
+    ep = store.get_episode(ig)
+    if ep:
+        return ep.get("online_guid") or ig
+    if store.get_title_by_guid(ig):
+        return ig
+    brief, snap_ep = _history_from_snapshot(rec)
+    if snap_ep and snap_ep.get("online_guid"):
+        return snap_ep["online_guid"]
+    if brief and brief.get("guid"):
+        return brief["guid"]
+    return ig
 
 
 async def _dedupe_native_continue(local_items,online_items,request):
