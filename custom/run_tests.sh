@@ -13,7 +13,7 @@ FOCUS=(test_playback_baseline_242 test_priority_playback test_local_playback tes
        test_tmdb_series_seasons test_description_display test_art_settings test_updater_custom
        test_season_play_button test_search_counts test_chart_presentation test_chart_discovery
        test_resource_read_retry test_visit_sources test_poster_layout test_admin_ui_features
-       test_ios_relay_failover test_ios_relay_prefilter test_ios_relay_audio_fix test_single_line_quality test_history_delete_show test_chart_movie_kind test_episode_still_fallback test_artwork_concurrency test_hidden_titles test_admin_probe test_cold_stream_list)
+       test_ios_relay_failover test_ios_relay_prefilter test_ios_relay_audio_fix test_single_line_quality test_history_delete_show test_chart_movie_kind test_episode_still_fallback test_artwork_concurrency test_hidden_titles test_admin_probe test_agg_cache_negative test_cold_stream_list)
 
 echo "== 环境"
 echo "commit:   $(git rev-parse --short HEAD) ($(git describe --tags --abbrev=0 2>/dev/null || echo '?') 基线)"

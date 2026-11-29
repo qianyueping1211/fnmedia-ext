@@ -562,6 +562,54 @@ def _schedule_full_fallback(guid: str) -> None:
     asyncio.create_task(_job())
 
 
+# custom 保底：榜单条目被判“无可用片源”时自动强制重绑一次（每片 5 分钟最多一次）。
+_AUTO_REBIND_GAP = 300.0
+_AUTO_REBIND_WAIT = 6.0
+_AUTO_REBIND_TS: dict[str, float] = {}
+_AUTO_REBIND_FUT: dict[str, asyncio.Future] = {}
+
+
+def _auto_rebind(guid: str):
+    """绕过失败冷却与聚合缓存，用全部启用源重搜并按正式规则绑定。返回在途 Future。"""
+    fut = _AUTO_REBIND_FUT.get(guid)
+    if fut is not None:
+        return fut
+    item = chart_cache.get_guid(guid)
+    if not item or _chart_binding_matches(guid, store.get_title_by_guid(guid)):
+        return None
+    now = time.time()
+    if now - _AUTO_REBIND_TS.get(guid, 0.0) < _AUTO_REBIND_GAP:
+        return None
+    _AUTO_REBIND_TS[guid] = now
+    fut = asyncio.get_event_loop().create_future()
+    _AUTO_REBIND_FUT[guid] = fut
+
+    async def job():
+        best, n, t0 = None, 0, time.monotonic()
+        try:
+            _CHART_FAILED_TS.pop(guid, None)
+            _CHART_FAIL_LEVEL.pop(guid, None)
+            briefs = await asyncio.wait_for(
+                _aggregate_briefs(item["title"], _CHART_BIND_MAXN, refresh=True), timeout=25)
+            n = len(briefs)
+            best = _best_chart_brief(item, briefs)
+            if best is not None and not _chart_binding_matches(guid, store.get_title_by_guid(guid)):
+                _publish_chart_binding(guid, item, best, _visit_source_signature())
+                schedule_prewarm_title(guid, 0)
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            _AUTO_REBIND_FUT.pop(guid, None)
+            _log.info("chart auto rebind guid=%s briefs=%d result=%s elapsed_ms=%d",
+                      _short(guid), n, "bound" if best is not None else "none",
+                      int((time.monotonic() - t0) * 1000))
+            if not fut.done():
+                fut.set_result(best)
+
+    asyncio.create_task(job())
+    return fut
+
+
 def _publish_chart_binding(guid, item, best, signature):
     bound=dict(best,guid=guid,chart={"title":item['title'],"cat":item['cat'],
         "cover":item.get('cover',''),"rating":item.get('rating',0),
@@ -608,6 +656,7 @@ def start_resolve_chart(guid: str, *, prefetch: bool = False,
     async def work():
         _rel = None
         _t0 = time.monotonic()  # custom: 关联日志耗时
+        _stage = "-"
         if prefetch:
             try:
                 await asyncio.wait_for(_chart_prefetch_sem().acquire(), timeout=30)
@@ -649,6 +698,7 @@ def start_resolve_chart(guid: str, *, prefetch: bool = False,
                                   include_t4=False, on_progress=progress),
                 timeout=max(8.0, fast_soft_timeout + 2.0))
             best = _best_chart_brief(item, briefs)
+            _stage = f"fast={len(briefs)}/{'hit' if best is not None else 'miss'}"
             if early is not None:
                 # The final full merge supplies the remaining lines; never
                 # replace an exact-year early binding with a yearless variant.
@@ -659,6 +709,7 @@ def start_resolve_chart(guid: str, *, prefetch: bool = False,
                 briefs = await asyncio.wait_for(
                     _aggregate_briefs(item["title"], _CHART_BIND_MAXN), timeout=25)
                 best = _best_chart_brief(item, briefs)
+                _stage += f" full={len(briefs)}/{'hit' if best is not None else 'miss'}"
             if best is not None:
                 # 关键：把可播放 brief 的身份换成 chart guid，使播放链挂到榜单卡片
                 _publish_chart_binding(guid,item,best,signature)
@@ -685,9 +736,13 @@ def start_resolve_chart(guid: str, *, prefetch: bool = False,
             # custom: 关联日志——guid/来源签名/最终状态/revision/耗时
             try:
                 _st = _chart_resource_status(guid)
-                _log.info("chart resolve end guid=%s sig=%s state=%s revision=%s elapsed_ms=%d",
+                if _st["state"] == "unavailable" and not prefetch:
+                    _auto_rebind(guid)
+                _log.info("chart resolve end guid=%s sig=%s state=%s revision=%s elapsed_ms=%d "
+                          "mode=%s stages=%s",
                           _short(guid), _short(signature), _st["state"],
-                          _st["revision"] or "-", int((time.monotonic() - _t0) * 1000))
+                          _st["revision"] or "-", int((time.monotonic() - _t0) * 1000),
+                          "prefetch" if prefetch else "play", _stage)
             except Exception:  # noqa: BLE001
                 pass
 
@@ -1961,6 +2016,10 @@ async def _aggregate_briefs(keyword: str, maxn: int | None = None,
     搜索复用同一份聚合结果，并以单飞去重并发扇出，不重复拉取所有源。"""
     cache_key = f"{keyword}\x00{int(bool(fast_only))}\x00{int(bool(include_t4))}"
     if search_rank:cache_key += "\x00search-ranked"
+    # custom: 快源结果按软超时分桶。浏览预绑定的 2s 窗口经代理常常只等到少数源，
+    # 不能被播放/兜底的 6s 快源复用成“这片没有源”。
+    if fast_only and soft_timeout is not None:
+        cache_key += f"\x00s{int(soft_timeout)}"
     loop = asyncio.get_event_loop()
     _hit = None if refresh else _AGG_CACHE.get(cache_key)
     ttl = 10 if search_rank and _hit and not _hit[1] else AGG_CACHE_TTL
@@ -1987,7 +2046,11 @@ async def _aggregate_briefs(keyword: str, maxn: int | None = None,
             store.remember_merged(result)
         except Exception:
             pass
-        _AGG_CACHE[cache_key] = (time.time(), result)
+        # custom: 空结果不进缓存。一次超时/代理抖动的空结果曾被 180s 复用，热播页每次
+        # 浏览又刷新一遍，导致资源站明明有、播放器一直“没有找到片源”。重试频率由
+        # 榜单失败冷却（_CHART_FAILED_TS）控制。
+        if result:
+            _AGG_CACHE[cache_key] = (time.time(), result)
         if len(_AGG_CACHE) > _AGG_CACHE_MAX:
             for _old in list(_AGG_CACHE)[:_AGG_CACHE_MAX // 2]:
                 _AGG_CACHE.pop(_old, None)
@@ -4691,9 +4754,23 @@ async def _stream_list_impl(guid: str, request: Request, *, options: dict | None
             brief = store.get_title_by_guid(guid)
             if brief and not _chart_binding_matches(guid, brief):
                 brief = None
+            if not brief and _chart_resource_status(guid)["state"] == "unavailable":
+                # custom 保底：判定无源时自动强制重绑一次（绕过冷却与搜索缓存），
+                # 只在本来就要报“无片源”的失败分支短等，不影响正常起播路径。
+                _rb = _auto_rebind(guid)
+                if _rb is not None:
+                    try:
+                        await asyncio.wait_for(asyncio.shield(_rb), timeout=_AUTO_REBIND_WAIT)
+                    except Exception:  # noqa: BLE001
+                        pass
+                    brief = store.get_title_by_guid(guid)
+                    if brief and not _chart_binding_matches(guid, brief):
+                        brief = None
             if not brief:
                 _PENDING_MEDIA_CHART[media_guid(guid)] = guid
                 status = _chart_resource_status(guid)
+                if status["state"] == "unavailable" and guid in _AUTO_REBIND_FUT:
+                    status = dict(status, state="pending")
                 payload = _instant_stream_payload(media_guid(guid))
                 if status["state"] == "unavailable":
                     for _f in payload.get("files") or []:
