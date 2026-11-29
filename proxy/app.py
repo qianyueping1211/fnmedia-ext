@@ -3848,6 +3848,64 @@ async def _probe_one_source(src: dict, q: str, year: str, request: Request) -> d
     return row
 
 
+async def _probe_bind_diag(guid: str) -> dict:
+    """用正式绑定同一条聚合流水线（快源 → 全源）重搜，列出候选及是否满足绑定规则。"""
+    item = chart_cache.get_guid(guid) or {}
+    out = {"cooldown_s": max(0, int(_chart_cooldown_left(guid))),
+           "fail_level": _CHART_FAIL_LEVEL.get(guid) or "",
+           "resolving": guid in _chart_resolving, "stages": []}
+    for label, kw in (("快源", dict(fast_only=True, soft_timeout=6.0, include_t4=False)),
+                      ("全源", dict())):
+        t0 = time.monotonic()
+        try:
+            briefs = await asyncio.wait_for(
+                _aggregate_briefs(item.get("title", ""), _CHART_BIND_MAXN, refresh=True, **kw),
+                timeout=30)
+            err = ""
+        except Exception as exc:  # noqa: BLE001
+            briefs, err = [], ("超时" if isinstance(exc, asyncio.TimeoutError) else type(exc).__name__)
+        best = _best_chart_brief(item, briefs) if item else None
+        rows = []
+        for b in briefs:
+            if _norm_title(item.get("title", "")) not in _norm_title(b.get("title", "")):
+                continue
+            rank = _chart_title_rank(item, b)
+            why = ""
+            if rank >= 99:
+                why = ("年份不符" if str(b.get("year") or "") not in ("", str(item.get("year") or ""))
+                       else "片名不符")
+            rows.append({"title": b.get("title", ""), "year": b.get("year", ""), "rank": rank,
+                         "ok": rank < 99, "why": why, "is_tv": inj.is_tv(b),
+                         "lines": {k: len(v or []) for k, v in (b.get("lines") or {}).items()},
+                         "chosen": best is b})
+        out["stages"].append({"label": label, "ms": int((time.monotonic() - t0) * 1000),
+                              "error": err, "total": len(briefs), "rows": rows[:8],
+                              "would_bind": bool(best)})
+    return out
+
+
+@app.post("/v/api/ext/probe/rebind")
+async def ext_probe_rebind(request: Request):
+    """管理页手动「重新绑定」：清掉该热播条目的失败冷却，按正式流程立即重绑（最多等 35s）。"""
+    body = await request.json()
+    guid = str((body or {}).get("guid") or "")
+    if not chart_cache.get_guid(guid):
+        return {"code": 404, "msg": "热播里没有这个条目"}
+    _CHART_FAILED_TS.pop(guid, None)
+    _CHART_FAIL_LEVEL.pop(guid, None)
+    for k in [k for k in _AGG_CACHE if k.startswith((chart_cache.get_guid(guid) or {}).get("title", "\x01") + "\x00")]:
+        _AGG_CACHE.pop(k, None)
+    try:
+        await asyncio.wait_for(resolve_chart(guid, force=True), timeout=35)
+    except Exception:  # noqa: BLE001
+        pass
+    st = _chart_resource_status(guid)
+    b = store.get_title_by_guid(guid) or {}
+    _log.info("admin rebind guid=%s state=%s", _short(guid), st["state"])
+    return {"code": 0, "data": {"state": st["state"],
+                                "lines": {k: len(v or []) for k, v in (b.get("lines") or {}).items()}}}
+
+
 @app.get("/v/api/ext/probe")
 async def ext_probe(request: Request):
     q = (request.query_params.get("q") or "").strip()[:60]
@@ -3861,7 +3919,15 @@ async def ext_probe(request: Request):
     elif not charts:
         q = re.sub(r"\s+", "", q) or q
     sources = [s for s in config.all_sources() if s.get("api") or s.get("kind") == "t4"]
-    rows = list(await asyncio.gather(*(_probe_one_source(s, q, year, request) for s in sources)))
+    jobs = [_probe_one_source(s, q, year, request) for s in sources]
+    diag_guid = charts[0]["guid"] if charts and charts[0]["state"] != "ready" else ""
+    if diag_guid:
+        jobs.append(_probe_bind_diag(diag_guid))
+    got = list(await asyncio.gather(*jobs))
+    diag = got.pop() if diag_guid else None
+    if diag is not None:
+        charts[0]["diag"] = diag
+    rows = got
     rows.sort(key=lambda r: (not any(l.get("ok") for h in r["hits"] for l in h["lines"]),
                              not r["hits"], not r["enabled"]))
     _log.info("admin probe sources=%d charts=%d", len(rows), len(charts))

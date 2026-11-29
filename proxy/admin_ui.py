@@ -1884,6 +1884,26 @@ async function importCmsFile(input){
 }
 
 /* ---------- 搜索设置 / 噪音词 / 缓存 ---------- */
+function probeDiag(d){
+  let h='<div class="muted sm" style="margin-top:6px">绑定诊断：'
+    +(d.cooldown_s?'失败冷却中，还剩 '+d.cooldown_s+' 秒'+(d.fail_level==="dead"?'（判定为无源，长冷却）':'')+'；':'无冷却；')
+    +(d.resolving?'正在绑定中':'')+'</div>';
+  h+=d.stages.map(st=>'<div class="muted sm">按正式流程搜索【'+esc(st.label)+'】'+st.ms+'ms，'
+    +(st.error?esc(st.error):'返回 '+st.total+' 组')+'，'+(st.would_bind?'<b style="color:#2e7d32">能绑定</b>':'<b style="color:#c62828">绑不上</b>')
+    +st.rows.map(r=>'<div style="margin-left:14px">'+(r.chosen?'👉 ':'')+esc(r.title)+' '+esc(r.year||'无年份')
+      +(r.ok?' ✅':' ❌'+esc(r.why))+(r.is_tv?' 剧集':' 单片')+' · '
+      +(Object.entries(r.lines).map(([k,n])=>esc(k)+' '+n+'集').join('，')||'无线路')+'</div>').join('')
+    +'</div>').join('');
+  return h;
+}
+async function probeRebind(btn){
+  btn.disabled=true;btn.textContent="绑定中…（最多35秒）";
+  try{const r=await jpost("/v/api/ext/probe/rebind",{guid:btn.dataset.guid});
+    const d=(r&&r.data)||{};
+    btn.textContent=d.state==="ready"?"已绑定："+Object.entries(d.lines||{}).map(([k,n])=>k+' '+n+'集').join('，'):"仍未绑定（"+(d.state||r.msg||"失败")+"）";
+  }catch(e){btn.textContent="重新绑定失败";}
+  btn.disabled=false;
+}
 async function runProbe(){
   const q=(document.getElementById("probeQ").value||"").trim(),box=document.getElementById("probeBox"),btn=document.getElementById("probeBtn");
   if(!q){toast("请输入片名");return;}
@@ -1902,6 +1922,8 @@ async function runProbe(){
       +(c.bound?'<div class="muted sm">绑定到：'+esc(c.bound.title)+' '+esc(c.bound.year||"")+(c.bound_ok?'':'（片名/年份不符，未采用）')
         +'<br>线路：'+(Object.entries(c.bound.lines).map(([k,n])=>esc(k)+' '+n+'集').join('，')||'无')+'</div>'
         :'<div class="muted sm">当前没有缓存的绑定记录</div>')
+      +(c.diag?probeDiag(c.diag):'')
+      +(c.state!=="ready"?'<button class="small" style="margin-top:6px" data-guid="'+esc(c.guid)+'" onclick="probeRebind(this)">重新绑定</button>':'')
       +'</div></div>').join("");
     const srcRow=s=>{
       let head=esc(s.name)+(s.dead?' <span class="badge">健康熔断中</span>':'')
