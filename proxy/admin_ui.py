@@ -1903,9 +1903,8 @@ async function runProbe(){
         +'<br>线路：'+(Object.entries(c.bound.lines).map(([k,n])=>esc(k)+' '+n+'集').join('，')||'无')+'</div>'
         :'<div class="muted sm">当前没有缓存的绑定记录</div>')
       +'</div></div>').join("");
-    h+='<div class="sm" style="font-weight:600;margin-top:10px">各资源站（年份按 '+esc(d.year||"不限")+' 比对）</div>';
-    h+=d.sources.map(s=>{
-      let head=esc(s.name)+(s.enabled?'':' <span class="badge">已停用</span>')+(s.dead?' <span class="badge">健康熔断中</span>':'')
+    const srcRow=s=>{
+      let head=esc(s.name)+(s.dead?' <span class="badge">健康熔断中</span>':'')
         +' <span class="muted sm">'+(s.ms!=null?s.ms+'ms':'')+'</span>';
       let body;
       if(s.error)body='<span class="muted sm">'+esc(s.error)+'</span>';
@@ -1914,7 +1913,15 @@ async function runProbe(){
         +x.lines.map(l=>'<div class="muted sm" style="margin-left:14px">'+esc(l.line)+'：'+l.episodes+'集，第1集'
           +(l.ok?' <b style="color:#2e7d32">可播</b> '+l.ms+'ms':' <b style="color:#c62828">不可播</b>（'+esc(l.reason||"")+'）')
           +(l.kind?' · '+esc(l.kind):'')+'</div>').join("")+'</div>').join("");
-      return '<div class="subrow" style="display:block"><div>'+head+'</div>'+body+'</div>';}).join("");
+      return '<div class="subrow" style="display:block"><div>'+head+'</div>'+body+'</div>';};
+    const playable=s=>s.hits.some(x=>x.lines.some(l=>l.ok));
+    const group=(label,list)=>{
+      const n=list.filter(playable).length;
+      return '<div class="sm" style="font-weight:600;margin-top:12px">'+label+'（'+list.length+' 个，第1集可播 '+n+' 个）</div>'
+        +(list.length?list.map(srcRow).join(""):'<div class="muted sm">无</div>');};
+    h+='<div class="muted sm" style="margin-top:10px">年份按 '+esc(d.year||"不限")+' 比对</div>';
+    h+=group("① 启用站点的结果",d.sources.filter(s=>s.enabled));
+    h+=group("② 停用站点的结果",d.sources.filter(s=>!s.enabled));
     box.innerHTML=h;
   }catch(e){box.innerHTML='<div class="muted sm">探测失败：'+esc(e.message||String(e))+'</div>';}
   finally{btn.disabled=false;}
