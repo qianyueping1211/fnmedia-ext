@@ -65,6 +65,7 @@ import hot as hotmod
 from hot import hot_cache
 import charts as chartmod
 from charts import chart_cache
+import hiddentitles  # noqa: E402
 import chartbind
 import catalog as catalogmod
 from catalog import catalog
@@ -3696,6 +3697,39 @@ async def t4_resource(token: str, request: Request):
     if t4_media is None:
         return Response("T4 session expired", status_code=410)
     return await t4_media.resource_response(ext_client(request), token, request)
+
+
+@app.delete("/v/api/v1/item/{guid}")
+async def item_delete(guid: str, request: Request):
+    """custom: 热播/榜单在线条目的“删除”= 以后不再在热播/榜单里显示（可在管理页恢复）。
+    原先原样转给官方：官方媒体库没有该条目，失败（“无法连接到服务器”）或“成功后又出现”。"""
+    it = chart_cache.get_guid(guid)
+    if it is None:
+        brief = store.get_title_by_guid(guid) or {}
+        chart = brief.get("chart") if isinstance(brief.get("chart"), dict) else None
+        if chart:
+            it = dict(chart, guid=guid, title=brief.get("title") or chart.get("title"),
+                      year=brief.get("year") or chart.get("year"))
+    if it is not None:
+        hiddentitles.hide(guid, it.get("title", ""), it.get("year", ""), it.get("cat", ""))
+        _log.info("hidden chart title guid=%s title=%s", guid[:8], it.get("title", ""))
+        return JSONResponse({"code": 0, "msg": "", "data": True})
+    if store.get_title_by_guid(guid) or store.get_episode(guid):
+        # 普通在线条目（搜索/资源站分类）没有可删除的文件，明确告知而不是转官方报网络错误。
+        return JSONResponse({"code": -1, "msg": "在线资源不在媒体库中，无需删除", "data": False})
+    return await forward_upstream(request)
+
+
+@app.get("/v/api/ext/hidden")
+async def ext_hidden_list(request: Request):
+    return {"code": 0, "data": hiddentitles.list_all()}
+
+
+@app.post("/v/api/ext/hidden/restore")
+async def ext_hidden_restore(request: Request):
+    body = await request.json()
+    ok = hiddentitles.restore(str((body or {}).get("guid") or ""))
+    return {"code": 0 if ok else 404, "msg": "restored" if ok else "not found"}
 
 
 @app.get("/v/api/v1/item/{guid}")

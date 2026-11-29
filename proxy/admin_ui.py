@@ -734,6 +734,13 @@ pre.log{max-height:240px;overflow:auto;background:#211f1b;color:#e9e4dc;border-r
           <button class="small danger" onclick="clearCaches(['titles'])">清在线资源缓存（将重启）</button>
         </div>
       </div>
+
+      <div class="card">
+        <div class="card-title">已隐藏的热播条目 <span class="badge" id="hiddenN"></span>
+          <button class="small" style="margin-left:auto" onclick="loadHidden()">刷新</button></div>
+        <div class="hint">在热播/榜单里“删除”的片子不再显示；只隐藏，不删除任何文件。恢复后下次刷新列表重新出现。</div>
+        <div id="hiddenBox" class="stack" style="margin-top:8px"><div class="muted sm">读取中…</div></div>
+      </div>
     </section>
 
     <!-- ============ 关于与更新 ============ -->
@@ -907,7 +914,7 @@ async function switchPage(page){
   }
   if(page==="sources"){try{await refreshSources();}catch(e){}try{loadHealth();}catch(e){}try{renderQuality();}catch(e){}
   }
-  if(page==="data"){try{loadCacheStatus();}catch(e){}try{loadOnline();}catch(e){}}
+  if(page==="data"){try{loadCacheStatus();}catch(e){}try{loadOnline();}catch(e){}try{loadHidden();}catch(e){}}
   if(page==="network"){try{if(typeof initSubProxy==="function")initSubProxy();}catch(e){}try{initSrcProxy();}catch(e){}if($("updProxy"))$("updProxy").value=(CFG&&CFG.update_proxy)||"";}
   if(page==="playback"){try{loadAdfilter();}catch(e){}}
   if(page==="importsub"){try{if(!CFG)await loadStatus();}catch(e){}try{if(typeof loadDrpyMgmt==="function")loadDrpyMgmt();}catch(e){}}
@@ -1868,6 +1875,24 @@ async function importCmsFile(input){
 }
 
 /* ---------- 搜索设置 / 噪音词 / 缓存 ---------- */
+async function loadHidden(){
+  const box=document.getElementById("hiddenBox"),n=document.getElementById("hiddenN");
+  if(!box)return;
+  try{
+    const r=await jget("/v/api/ext/hidden");const rows=(r&&r.data)||[];
+    if(n)n.textContent=rows.length?String(rows.length):"";
+    if(!rows.length){box.innerHTML='<div class="muted sm">没有隐藏的条目</div>';return;}
+    box.innerHTML=rows.map(x=>'<div class="subrow"><span>'+esc(x.title||x.guid.slice(0,8))
+      +(x.year?' <span class="muted sm">'+esc(x.year)+'</span>':'')
+      +' <span class="muted sm">'+new Date((x.ts||0)*1000).toLocaleString()+'</span></span>'
+      +'<button class="small" data-guid="'+esc(x.guid)+'" onclick="restoreHidden(this.dataset.guid)">恢复</button></div>').join("");
+  }catch(e){box.innerHTML='<div class="muted sm">读取失败：'+esc(e.message||String(e))+'</div>';}
+}
+async function restoreHidden(guid){
+  try{const r=await jpost("/v/api/ext/hidden/restore",{guid});
+    toast(r&&r.code===0?"已恢复":"恢复失败");}catch(e){toast("恢复失败");}
+  loadHidden();
+}
 async function loadCacheStatus(){
   const box=$("cacheGrid");if(!box)return;
   try{
