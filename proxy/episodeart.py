@@ -33,12 +33,16 @@ class _ArtworkHTTP:
         self._api_key=api_key
         self.last_route=''
         self._proxy_retry_after={}
+        # custom: 连接池放大到 8，但 API 仍由 _sem 限 2 并发（保护 TMDb 速率）；图片 CDN
+        # 单独 _img_sem 限 6 并发。原先 API 与图片共用 2 个位置，详情页十几张头像/剧照
+        # 只能两两排队，单张约 0.8s 时排到后面要等 1.5～2s。
         opts=dict(timeout=httpx.Timeout(4,connect=1.5),trust_env=False,
-                  limits=httpx.Limits(max_connections=2,max_keepalive_connections=2))
+                  limits=httpx.Limits(max_connections=8,max_keepalive_connections=8))
         self._clients=[]
         if proxy:self._clients.append(('proxy',httpx.AsyncClient(proxy=proxy,**opts)))
         self._clients.append(('direct',httpx.AsyncClient(**opts)))
         self._sem=asyncio.Semaphore(2)
+        self._img_sem=asyncio.Semaphore(6)
 
     async def get(self,url,**kwargs):
         host=httpx.URL(url).host
@@ -52,7 +56,7 @@ class _ArtworkHTTP:
                 params=dict(kwargs.pop('params',{}) or {})
                 params['api_key']=self._api_key
                 kwargs['params']=params
-        async with self._sem:
+        async with (self._img_sem if host=='image.tmdb.org' else self._sem):
             for index,(route,client) in enumerate(self._clients):
                 if route=='proxy' and self._proxy_retry_after.get(host,0)>time.monotonic():continue
                 try:
@@ -94,6 +98,39 @@ async def fetch_image(url):
     try:return await asyncio.shield(task)
     finally:
         if task.done():_IMAGE_TASKS.pop(url,None)
+
+
+_PREFETCHING=set()
+
+
+def prefetch_images(urls, limit=12):
+    """custom: 后台预取一批 TMDb 小图（演员头像 w185 / 剧照缩略 w300）进本地缓存，
+    浏览器随后来取时直接命中。已缓存/在途的跳过；失败静默；不阻塞调用方。"""
+    if _CLIENT is None:return
+    todo=[]
+    for url in urls or []:
+        url=str(url or '')
+        if not url.startswith('https://image.tmdb.org/t/p/'):continue
+        if not ('/t/p/w185/' in url or '/t/p/w300/' in url):continue
+        if url in _PREFETCHING or url in _IMAGE_TASKS or url in todo:continue
+        todo.append(url)
+        if len(todo)>=limit:break
+    if not todo:return
+    async def one(url):
+        try:
+            if await artcache.get(('image',url)):return
+            await fetch_image(url)
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            _PREFETCHING.discard(url)
+    for url in todo:
+        _PREFETCHING.add(url)
+        try:
+            task=asyncio.get_event_loop().create_task(one(url))
+            task.add_done_callback(lambda t:None if t.cancelled() else t.exception())
+        except RuntimeError:
+            _PREFETCHING.discard(url)
 
 
 def start():

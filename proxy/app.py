@@ -8206,6 +8206,8 @@ async def _custom_person_list(guid: str, request: Request):
     # 只读缓存：冷缓存时后台补齐，本次交给上游演员表兜底，绝不等待 TMDb。
     metadata=await titlemeta.cached_or_schedule(kind,title,year)
     if not metadata or not metadata.get('persons'):return None
+    # custom: 列表返回的同时在后台预取前 12 个头像，浏览器紧接着来取图时多已在本地缓存。
+    episodeart.prefetch_images([row.get('profile_path','') for row in metadata.get('persons',[])][:12])
     rows=[dict(row,profile_path=inj._poster(row.get('profile_path',''))) for row in metadata.get('persons',[])]
     try:body=await request.json()
     except (ValueError,TypeError):body={}
