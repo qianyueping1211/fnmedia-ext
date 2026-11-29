@@ -8353,23 +8353,53 @@ def _history_from_snapshot(rec: dict):
 async def play_record_delete(request: Request):
     import json
     ids = []
+    keys: list = []
     try:
         body = await request.body()
         if body:
             j = json.loads(body)
+            # custom: 各客户端字段名不一（item_guid/guid/item_guids/guids/media_guid…），
+            # 只认 item_guid/guid 时会把在线电影的删除误转官方接口，回“没有访问权限”。
+            def _collect(v):
+                if isinstance(v, str):
+                    return [v] if v else []
+                if isinstance(v, list):
+                    out = []
+                    for x in v:
+                        out += _collect(x.get("item_guid") or x.get("guid") or "") \
+                            if isinstance(x, dict) else _collect(x)
+                    return out
+                return []
             if isinstance(j, dict):
-                g = j.get("item_guid") or j.get("guid")
-                ids = g if isinstance(g, list) else ([g] if g else [])
+                keys = sorted(j)
+                for k in ("item_guid", "guid", "item_guids", "guids",
+                          "media_guid", "video_guid"):
+                    ids += _collect(j.get(k))
             elif isinstance(j, list):
-                ids = [x.get("item_guid") if isinstance(x, dict) else x for x in j]
+                keys = ["<list>"]
+                ids = _collect(j)
     except Exception:
         ids = []
+    for g in list(ids):
+        # media_guid → 所属影片/集（在线 media guid 由索引反查）
+        try:
+            t = store.resolve_media_guid(g)
+        except Exception:  # noqa: BLE001
+            t = None
+        if t:
+            ids.append(t.get("ep_guid") or t.get("online_guid") or "")
+    ids = [g for g in dict.fromkeys(ids) if g]
     records = history.all()
     known = {r.get("item_guid") for r in records}
+    known_shows = {_history_show_of(r) for r in records}
+    raw_ids = ids
     ids = [_normalize_history_guid(g) for g in ids
            if g and (_parse_line_item_guid(g) or _parse_line_season_guid(g)
                      or store.get_title_by_guid(g) or store.get_episode(g)
-                     or _normalize_history_guid(g) in known)]
+                     or _normalize_history_guid(g) in known
+                     or _normalize_history_guid(g) in known_shows)]
+    _log.info("play/record delete keys=%s ids=%s matched=%d forward=%d",
+              keys, [str(g)[:8] for g in raw_ids][:6], len(ids), int(not ids))
     if ids:
         # custom: 「继续观看」把同一部剧的多集折叠成一张卡；删除这张卡要删掉整部剧的
         # 所有集记录，否则下一集的记录会顶上来，看起来像没删掉。
