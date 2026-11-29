@@ -3826,8 +3826,31 @@ def _probe_chart_rows(q: str) -> list[dict]:
                 "bound": ({"title": bound.get("title", ""), "year": bound.get("year", ""),
                            "lines": {k: len(v or []) for k, v in (bound.get("lines") or {}).items()}}
                           if bound else None),
-                "bound_ok": matches})
+                "bound_ok": matches,
+                "episodes": _probe_episode_view(bound) if bound else None})
     return rows[:10]
+
+
+def _probe_episode_view(brief: dict) -> dict:
+    """插件实际给播放器的选集（合并后），以及综艺过滤情况。"""
+    import store as _sm
+    out = {"variety": _sm.is_variety(brief), "type_name": brief.get("type_name", ""),
+           "filter_on": _sm._variety_cfg()[0], "rows": [], "dropped": []}
+    try:
+        for per in store._regular_rows(brief):
+            first = next(iter(per.values()))
+            out["rows"].append({"title": first.get("title", ""), "lines": len(per)})
+        raw = {}
+        for ln, eps in (brief.get("lines") or {}).items():
+            kept = {id(e) for e in store._direct_eps(brief, ln)}
+            for e in eps or []:
+                if (e.get("direct") or e.get("resolve")) and id(e) not in kept:
+                    raw[str(e.get("title") or "")] = raw.get(str(e.get("title") or ""), 0) + 1
+        out["dropped"] = [{"title": t, "n": n} for t, n in list(raw.items())[:60]]
+    except Exception as exc:  # noqa: BLE001
+        out["error"] = type(exc).__name__
+    out["rows"] = out["rows"][:300]
+    return out
 
 
 async def _probe_first_episode(title, line_name: str, episodes: list, request: Request) -> dict:

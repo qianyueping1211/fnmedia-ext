@@ -1888,6 +1888,14 @@ async function importCmsFile(input){
 }
 
 /* ---------- 搜索设置 / 噪音词 / 缓存 ---------- */
+function probeEps(e){
+  const head='播放器选集：'+e.rows.length+' 集 · '+(e.variety?'识别为综艺':'未识别为综艺（类型：'+esc(e.type_name||'空')+'）')
+    +' · 只显示正片'+(e.filter_on?'已开':'已关')+(e.dropped.length?' · 已过滤 '+e.dropped.reduce((a,x)=>a+x.n,0)+' 条':'');
+  return '<details class="muted sm" style="margin-top:6px"><summary>'+head+'</summary>'
+    +'<div style="max-height:260px;overflow:auto">'+e.rows.map((r,i)=>(i+1)+'. '+esc(r.title)+' <span class="muted">('+r.lines+'线)</span>').join('<br>')+'</div>'
+    +(e.dropped.length?'<div style="margin-top:6px">被过滤：'+e.dropped.map(x=>esc(x.title)+(x.n>1?'×'+x.n:'')).join('，')+'</div>':'')
+    +'</details>';
+}
 function probeDiag(d){
   let h='<div class="muted sm" style="margin-top:6px">绑定诊断：'
     +(d.cooldown_s?'失败冷却中，还剩 '+d.cooldown_s+' 秒'+(d.fail_level==="dead"?'（判定为无源，长冷却）':'')+'；':'无冷却；')
@@ -1926,6 +1934,7 @@ async function runProbe(){
       +(c.bound?'<div class="muted sm">绑定到：'+esc(c.bound.title)+' '+esc(c.bound.year||"")+(c.bound_ok?'':'（片名/年份不符，未采用）')
         +'<br>线路：'+(Object.entries(c.bound.lines).map(([k,n])=>esc(k)+' '+n+'集').join('，')||'无')+'</div>'
         :'<div class="muted sm">当前没有缓存的绑定记录</div>')
+      +(c.episodes?probeEps(c.episodes):'')
       +(c.diag?probeDiag(c.diag):'')
       +(c.state!=="ready"?'<button class="small" style="margin-top:6px" data-guid="'+esc(c.guid)+'" onclick="probeRebind(this)">重新绑定</button>':'')
       +'</div></div>').join("");
