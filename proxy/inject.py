@@ -36,6 +36,19 @@ def _backdrop(url: str) -> str:
     return f"{path}?crop=16x9"
 
 
+def landscape_fallback_urls(brief: dict) -> list:
+    """custom: 横版卡片（继续观看/单集）在没有单集剧照时可用的竖图来源，按可靠性排序：
+    榜单（豆瓣）封面 → 资源站封面。去重、只要 http(s)。"""
+    out = []
+    if isinstance(brief, dict):
+        chart = brief.get("chart") if isinstance(brief.get("chart"), dict) else {}
+        for url in (chart.get("cover"), brief.get("poster")):
+            url = str(url or "").strip()
+            if url.startswith("http") and url not in out:
+                out.append(url)
+    return out
+
+
 def poster_layout(poster, *, horizontal=False):
     """Preferred card canvas, used by the native UI to select equal-scale cover.
 
@@ -670,7 +683,9 @@ def history_item(brief: dict, rec: dict, ep: dict | None = None) -> dict:
     elif _tm and _tm.get("backdrop"):
         landscape = _poster(_tm["backdrop"])
     else:
-        landscape = _backdrop(_f(brief, "poster"))
+        # custom: 榜单片优先用榜单（豆瓣）封面，资源站封面图床常失效/防盗链。
+        _urls = landscape_fallback_urls(brief)
+        landscape = _backdrop(_urls[0] if _urls else "")
     return {
         "guid": item_guid,
         "lan": "zh-CN", "imdb_id": brief.get("imdb_id", ""),

@@ -363,6 +363,20 @@ class History:
         dur = int(r.get("duration", 0) or 0)
         return bool(dur) and ts >= dur * 0.95
 
+    def find_any(self, item_guid: str) -> dict | None:
+        """custom: 按 item_guid 找观看记录（当前账户优先，其次其他分区），只读。
+        供单集剧照图片在片源索引缺失时用快照兜底（图片请求不一定带账户身份）。"""
+        if not item_guid:
+            return None
+        with _LOCK:
+            u = current_user()
+            order = [u] + [k for k in self._users if k != u]
+            for k in order:
+                rec = self._users.get(k, {}).get(item_guid)
+                if rec:
+                    return dict(rec)
+        return None
+
     def delete(self, item_guids, user: str | None = None) -> int:
         ids = item_guids if isinstance(item_guids, (list, tuple)) else [item_guids]
         n = 0

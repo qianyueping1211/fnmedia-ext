@@ -11995,7 +11995,8 @@ async def _poster_fetch(request: Request, url: str, headers: dict,
     raise RuntimeError("poster fetch failed")
 
 
-async def _serve_online_poster(tok_path: str, request: Request) -> Response:
+async def _serve_online_poster(tok_path: str, request: Request,
+                               landscape: bool | None = None) -> Response:
     # 兼容 /online/<token>.jpg 与官方图片前缀 /v/api/v1/sys/img/online/<token>.jpg
     # 机制对齐 v0.2.42：纯透传 + 浏览器 max-age 强缓存，服务端不做任何内存/磁盘缓存，
     # 事件循环零额外缓存逻辑，海报墙瞬载。
@@ -12008,7 +12009,8 @@ async def _serve_online_poster(tok_path: str, request: Request) -> Response:
     except Exception:
         return _poster_fallback()
     # 播放历史横幅：?crop=16x9 时中心裁切成 16:9（在线源只有竖幅封面）。
-    want_landscape = request.query_params.get("crop", "") in ("16x9", "1", "landscape")
+    want_landscape = (request.query_params.get("crop", "") in ("16x9", "1", "landscape")
+                      if landscape is None else bool(landscape))
     if not u.startswith("http"):
         return _poster_fallback()
     # 签名 HEIC 封面（红果 human/comic/ai）→ 无签名 byteimg JPEG，Web 可渲染且不过期。
@@ -12098,24 +12100,66 @@ async def movie_backdrop_image(guid:str,request:Request):
 @app.get("/v/api/v1/sys/img/online/episode-still/{episode_guid}.jpg")
 async def episode_still_image(episode_guid: str, request: Request, original: bool = False, thumbnail: bool = False):
     ep=store.get_episode(episode_guid)
-    if not ep:return _poster_fallback()
-    brief=store.get_title_by_guid(ep["online_guid"]) or {}
-    fallback=inj._f(brief,"poster")
-    coords=episodeart.coordinates(ep)
+    brief=(store.get_title_by_guid(ep["online_guid"]) if ep else None) or {}
+    snap_brief=None
+    if not ep or not brief:
+        # custom: 片源索引里没有这一集（榜单绑定只在内存/已被挤出）时，用观看记录快照
+        # 里的片名/年份/集序号/海报兜底，不再直接返回占位图。
+        rec=history.find_any(episode_guid)
+        if rec:
+            snap_brief,snap_ep=_history_from_snapshot(rec)
+            ep=ep or snap_ep
+            brief=brief or (snap_brief or {})
+    if not ep and not brief:return _landscape_fallback()
+    coords=episodeart.coordinates(ep) if ep else None
     image=await episodeart.resolve(inj._f(brief,"title"),inj._f(brief,"year"),*coords) if coords else ""
     if image and original:image=episodeart.original_image(image)
     elif image and thumbnail:image=episodeart.thumbnail_image(image)
-    async def serve(url):
+    async def serve(url,crop):
         path=inj._poster(url)
-        if not path.startswith('/online/'):return _poster_fallback()
-        return await _serve_online_poster(path[len('/online/'):],request)
-    if image:
-        response=await serve(image)
+        if not path.startswith('/online/'):return None
+        extra={'landscape':True} if crop else {}
+        response=await _serve_online_poster(path[len('/online/'):],request,**extra)
         if response.status_code==200 and 'image/svg' not in response.headers.get('content-type',''):
             return response
-    response=await serve(fallback) if fallback else _poster_fallback()
+        return None
+    # custom: 逐个尝试，前一个加载失败（防盗链/图床失效会回 SVG 占位）就试下一个：
+    # 单集剧照 → TMDB 横版背景 → 榜单（豆瓣）封面 → 资源站封面 → 快照海报，竖图裁 16:9。
+    candidates=[(image,False)] if image else []
+    try:
+        import tmdb
+        _tm=tmdb.enrich(brief) if tmdb.enabled() else None
+        if _tm and _tm.get("backdrop"):candidates.append((_tm["backdrop"],False))
+    except Exception:  # noqa: BLE001
+        pass
+    for url in inj.landscape_fallback_urls(brief)+inj.landscape_fallback_urls(snap_brief or {}):
+        if all(url!=c for c,_ in candidates):candidates.append((url,True))
+    for url,crop in candidates:
+        response=await serve(url,crop)
+        if response is not None:
+            if url!=image:response.headers['Cache-Control']='no-store'
+            return response
+    response=_landscape_fallback()
     response.headers['Cache-Control']='no-store'
     return response
+
+
+def _landscape_fallback() -> Response:
+    """custom: 横版卡片用的 16:9 占位图（竖版占位放进横版卡片会两侧黑边）。"""
+    svg = """<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360">
+  <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#1f6feb"/><stop offset="1" stop-color="#7c3aed"/>
+  </linearGradient></defs>
+  <rect width="640" height="360" fill="url(#g)"/>
+  <circle cx="320" cy="150" r="52" fill="rgba(255,255,255,.18)"/>
+  <polygon points="304,120 304,180 356,150" fill="#fff" opacity=".92"/>
+  <text x="320" y="248" text-anchor="middle" fill="#fff" font-family="sans-serif"
+    font-size="26" font-weight="700">在线影视</text>
+  <text x="320" y="282" text-anchor="middle" fill="rgba(255,255,255,.72)"
+    font-family="sans-serif" font-size="15">fnmedia-ext</text>
+</svg>"""
+    return Response(svg, media_type="image/svg+xml; charset=utf-8",
+                    headers={"Cache-Control": "max-age=3600"})
 
 
 @app.get("/v/api/ext/episode-art/ready")
