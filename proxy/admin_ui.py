@@ -991,14 +991,27 @@ function renderUpdate(r){
     actions.style.display="flex";btn.style.display="none";prog.style.display="none";
   }
 }
+let UPD_LAST_STATUS="",UPD_FAILS=0;
 async function pollUpdate(){
   try{
     const r=await jget("/v/api/ext/update/status");
+    UPD_FAILS=0;
+    const busy=["downloading","installing"].includes(r.status);
+    const finished=!busy&&["downloading","installing"].includes(UPD_LAST_STATUS);
+    UPD_LAST_STATUS=r.status||"";
     renderUpdate(r);
-    if(["downloading","installing"].includes(r.status)){
-      UPD_TIMER=setTimeout(pollUpdate,1500);
-    }else{UPD_TIMER=null;}
-  }catch(e){}
+    if(busy){UPD_TIMER=setTimeout(pollUpdate,1500);}
+    else{
+      UPD_TIMER=null;
+      // 安装刚结束（服务已重启）：自动重新检查一次，显示新版本与更新状态
+      if(finished)setTimeout(()=>loadUpdate(true),1500);
+    }
+  }catch(e){
+    // 安装期间服务重启，请求会短暂失败：继续轮询（最多约 3 分钟），不再停在“正在更新”
+    if(["downloading","installing"].includes(UPD_LAST_STATUS)&&UPD_FAILS<90){
+      UPD_FAILS++;UPD_TIMER=setTimeout(pollUpdate,2000);
+    }
+  }
 }
 document.addEventListener("DOMContentLoaded",()=>{
   const btn=document.getElementById("updBtn"),rf=document.getElementById("updRefresh");
@@ -1011,6 +1024,7 @@ document.addEventListener("DOMContentLoaded",()=>{
         body:JSON.stringify({confirm:true})});
       const r=await rr.json();
       if(r.code!==0){alert(r.msg||"更新启动失败");btn.disabled=false;loadUpdate(true);return;}
+      UPD_LAST_STATUS="downloading";UPD_FAILS=0;
       pollUpdate();
     }catch(e){alert("更新启动失败："+e.message);btn.disabled=false;}
   });

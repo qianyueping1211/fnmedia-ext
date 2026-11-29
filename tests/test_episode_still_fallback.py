@@ -85,5 +85,36 @@ class HistoryCardTests(unittest.TestCase):
                          ["https://img.doubanio.com/ok.jpg", "https://cms.example/dead.jpg"])
 
 
+class MovieCardAndCropTests(unittest.IsolatedAsyncioTestCase):
+    async def test_movie_title_guid_uses_title_brief(self):
+        served = []
+
+        async def fake_serve(tok, request, landscape=False):
+            served.append(tok)
+            return Response(b"\xff\xd8\xffjpg", media_type="image/jpeg")
+
+        movie = {"guid": "m" * 32, "title": "多萝西", "poster": "https://cms/p.jpg",
+                 "chart": {"cat": "movie", "cover": "https://douban/c.jpg"}}
+        with patch.object(app.store, "get_episode", return_value=None), \
+                patch.object(app.store, "get_title_by_guid", return_value=movie), \
+                patch.object(inj, "_poster", side_effect=lambda u: "/online/" + u if u else ""), \
+                patch.object(app, "_serve_online_poster", side_effect=fake_serve), \
+                patch.object(app.history, "find_any", return_value=None):
+            resp = await app.episode_still_image("m" * 32, req(), thumbnail=True)
+        self.assertEqual(resp.media_type, "image/jpeg")
+        self.assertEqual(served[0], "https://douban/c.jpg")
+
+    async def test_failed_crop_request_gives_short_cached_landscape(self):
+        r = Request({"type": "http", "method": "GET", "path": "/x", "query_string": b"crop=16x9",
+                     "headers": [], "app": app.app, "state": {}})
+        resp = await app._serve_online_poster("not-a-token.jpg", r)
+        self.assertIn(b'width="640" height="360"', resp.body)
+        self.assertEqual(resp.headers["cache-control"], "max-age=300")
+
+    async def test_failed_plain_poster_keeps_original_placeholder(self):
+        resp = await app._serve_online_poster("not-a-token.jpg", req())
+        self.assertIn(b'width="300" height="450"', resp.body)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -8521,6 +8521,12 @@ async def play_list(request: Request):
     # Only visible, deduplicated recent episodes may request artwork. Never wait
     # for TMDb on a page or playback request, and never scan all history remotely.
     for card in online_items[:12]:
+        # custom: 统一走带逐级兜底的取图接口（剧照→TMDB背景→榜单封面→资源站封面→快照海报，
+        # 加载失败自动换下一张）。r=2 让浏览器不再复用此前缓存的竖版占位图。
+        g=str(card.get("guid") or "")
+        if re.fullmatch(r'[0-9a-f]{32}',g):
+            card["poster"]=f"/online/episode-still-thumb/{g}.jpg?r=2"+(f"&v={episodeart._EPOCH}" if episodeart._EPOCH else "")
+            continue
         coords=card.get("_artwork_coords")
         if not coords:continue
         artwork=episodeart.picture(card.get("guid"),card.get("tv_title"),card.get("_year"),*coords,card.get("poster",""),thumbnail=True)
@@ -12000,6 +12006,8 @@ async def _serve_online_poster(tok_path: str, request: Request,
     # 兼容 /online/<token>.jpg 与官方图片前缀 /v/api/v1/sys/img/online/<token>.jpg
     # 机制对齐 v0.2.42：纯透传 + 浏览器 max-age 强缓存，服务端不做任何内存/磁盘缓存，
     # 事件循环零额外缓存逻辑，海报墙瞬载。
+    want_landscape = (request.query_params.get("crop", "") in ("16x9", "1", "landscape")
+                      if landscape is None else bool(landscape))
     tok_path = tok_path.lstrip("/")
     marker = "online/"
     if marker in tok_path:
@@ -12007,12 +12015,10 @@ async def _serve_online_poster(tok_path: str, request: Request,
     try:
         u, pan_label, health_grade, _speed_grade = _decode_poster_tok(tok_path)
     except Exception:
-        return _poster_fallback()
+        return _failed_poster(want_landscape)
     # 播放历史横幅：?crop=16x9 时中心裁切成 16:9（在线源只有竖幅封面）。
-    want_landscape = (request.query_params.get("crop", "") in ("16x9", "1", "landscape")
-                      if landscape is None else bool(landscape))
     if not u.startswith("http"):
-        return _poster_fallback()
+        return _failed_poster(want_landscape)
     # 签名 HEIC 封面（红果 human/comic/ai）→ 无签名 byteimg JPEG，Web 可渲染且不过期。
     u = _normalize_poster_url(u)
     want_badge = bool(pan_label) or health_grade is not None
@@ -12026,7 +12032,7 @@ async def _serve_online_poster(tok_path: str, request: Request,
         r = await _poster_fetch(request, u, headers, host)
         ctype = (r.headers.get("content-type") or "").lower()
         if r.status_code != 200 or not r.content:
-            return _poster_fallback()
+            return _failed_poster(want_landscape)
         # 部分图床给 webp/jpg 标成 application/octet-stream，按魔数嗅探真实类型
         sniff = ""
         head = r.content[:12]
@@ -12039,14 +12045,14 @@ async def _serve_online_poster(tok_path: str, request: Request,
         elif head[:6] in (b"GIF87a", b"GIF89a"):
             sniff = "image/gif"
         if not (ctype.startswith("image/") or sniff):
-            return _poster_fallback()
+            return _failed_poster(want_landscape)
         ctype = ctype if ctype.startswith("image/") else sniff
     except Exception as exc:
         # 诊断海报回源异常：原实现直接吞异常回占位，无法区分连接超时、读超时、
         # 连接池耗尽或证书问题。只记录类型与摘要，不改变原有回退行为。
         _log.info("poster upstream failed host=%s err=%s: %s",
                   host, type(exc).__name__, str(exc)[:180])
-        return _poster_fallback()
+        return _failed_poster(want_landscape)
 
     # 在海报上烧角标（网盘资源 / 源健康点）。GIF 不动，合成失败回退原图。
     out_bytes, out_type = r.content, (ctype or "image/jpeg")
@@ -12100,7 +12106,7 @@ async def movie_backdrop_image(guid:str,request:Request):
 @app.get("/v/api/v1/sys/img/online/episode-still/{episode_guid}.jpg")
 async def episode_still_image(episode_guid: str, request: Request, original: bool = False, thumbnail: bool = False):
     ep=store.get_episode(episode_guid)
-    brief=(store.get_title_by_guid(ep["online_guid"]) if ep else None) or {}
+    brief=(store.get_title_by_guid(ep["online_guid"]) if ep else store.get_title_by_guid(episode_guid)) or {}
     snap_brief=None
     if not ep or not brief:
         # custom: 片源索引里没有这一集（榜单绑定只在内存/已被挤出）时，用观看记录快照
@@ -12110,7 +12116,9 @@ async def episode_still_image(episode_guid: str, request: Request, original: boo
             snap_brief,snap_ep=_history_from_snapshot(rec)
             ep=ep or snap_ep
             brief=brief or (snap_brief or {})
-    if not ep and not brief:return _landscape_fallback()
+    if not ep and not brief:
+        response=_landscape_fallback();response.headers['Cache-Control']='no-store'
+        return response
     coords=episodeart.coordinates(ep) if ep else None
     image=await episodeart.resolve(inj._f(brief,"title"),inj._f(brief,"year"),*coords) if coords else ""
     if image and original:image=episodeart.original_image(image)
@@ -12141,6 +12149,16 @@ async def episode_still_image(episode_guid: str, request: Request, original: boo
             return response
     response=_landscape_fallback()
     response.headers['Cache-Control']='no-store'
+    return response
+
+
+def _failed_poster(landscape: bool) -> Response:
+    """custom: 海报回源失败。竖版仍用原占位（行为不变）；要求横版裁切的（继续观看）
+    用横版占位且只缓存 5 分钟，避免一次失败让卡片一小时都是竖版占位。"""
+    if not landscape:
+        return _poster_fallback()
+    response = _landscape_fallback()
+    response.headers["Cache-Control"] = "max-age=300"
     return response
 
 
