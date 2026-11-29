@@ -13070,6 +13070,7 @@ async def ext_set_config(request: Request):
     body = await request.json()
     allowed = {
         "max_per_keyword", "filter_junk", "junk_keywords", "online_first",
+        "variety_main_only", "variety_extra_keywords",
         "hot_library_enabled", "hot_library_title", "hot_limit",
         "hot_per_source", "hot_pages_per_source", "hot_refresh_interval",
         "titles_cache_max_entries", "titles_cache_max_mb",
@@ -13161,6 +13162,16 @@ async def ext_set_config(request: Request):
                 1, min(168, int(float(patch["pan_cache_cleanup_interval_hours"]))))
         except (TypeError, ValueError):
             patch.pop("pan_cache_cleanup_interval_hours", None)
+    if "variety_main_only" in patch:
+        patch["variety_main_only"] = bool(patch["variety_main_only"])
+    if "variety_extra_keywords" in patch:
+        _kw = patch["variety_extra_keywords"]
+        if isinstance(_kw, str):
+            _kw = re.split(r"[,，\s]+", _kw)
+        patch["variety_extra_keywords"] = [str(k).strip()[:20] for k in (_kw or [])
+                                           if str(k).strip()][:100]
+        if not patch["variety_extra_keywords"]:
+            patch.pop("variety_extra_keywords")
     for _bk in ("direct_play_enabled", "direct_play_probe",
                 "browse_fill_lines_enabled"):
         if _bk in patch:
@@ -13186,6 +13197,11 @@ async def ext_set_config(request: Request):
         patch["sources"] = list(cur.values())
     config.save(patch)
     _search_cache.clear(); _AGG_CACHE.clear()
+    if {"variety_main_only", "variety_extra_keywords"} & set(patch):
+        # 选集与集数按新规则重建
+        import store as _storemod
+        _storemod.invalidate_variety_cfg()
+        store._index_dirty = True
     # Resource bindings may persist; previous source winners may not.
     if "prewarm_mode" in patch:
         try:

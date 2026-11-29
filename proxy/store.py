@@ -25,6 +25,64 @@ _MAX_TITLES = 4000
 _STATE = Path(__file__).resolve().parent.parent / "state" / "titles.json"
 
 
+_VARIETY_RE = re.compile(r"综艺|真人秀|脱口秀|晚会|选秀")
+_VARIETY_CFG: tuple[float, bool, tuple] = (0.0, True, ())
+
+
+def _variety_cfg() -> tuple[bool, tuple]:
+    """（开关, 非正片关键词）；2 秒内复用，避免选集热路径反复读配置。"""
+    global _VARIETY_CFG
+    now = time.monotonic()
+    if now - _VARIETY_CFG[0] < 2.0 and _VARIETY_CFG[2]:
+        return _VARIETY_CFG[1], _VARIETY_CFG[2]
+    try:
+        from config import config as _c, VARIETY_EXTRA_KEYWORDS as _d
+        c = _c.get()
+        on = bool(c.get("variety_main_only", True))
+        kws = tuple(k for k in (c.get("variety_extra_keywords") or _d) if k)
+    except Exception:  # noqa: BLE001
+        on, kws = True, ("花絮", "预告")
+    _VARIETY_CFG = (now, on, kws or ("花絮",))
+    return on, _VARIETY_CFG[2]
+
+
+def is_variety(brief: dict) -> bool:
+    chart = brief.get("chart") if isinstance(brief.get("chart"), dict) else {}
+    if chart.get("cat") == "variety":
+        return True
+    return bool(_VARIETY_RE.search(str(brief.get("type_name") or "")))
+
+
+def variety_main_episodes(brief: dict, eps: list[dict]) -> list[dict]:
+    """custom: 综艺只保留正片。仅作用于综艺；整条线路被滤空时保留原样（宁可多不可无）。"""
+    if not eps or not is_variety(brief):
+        return eps
+    on, kws = _variety_cfg()
+    if not on:
+        return eps
+    name = str(brief.get("title") or "")
+    kws = tuple(k for k in kws if k not in name)  # 节目名本身含该词（如“纯享版”）时不按它过滤
+
+    def junk(e):
+        t = str(e.get("title") or "")
+        return any(k in t for k in kws)
+
+    kept = [e for e in eps if not junk(e)]
+    if kept:
+        return kept
+    # 整条线路都是非正片：别的线路有正片就丢弃这条；整部都没有正片才原样保留
+    for other in (brief.get("lines") or {}).values():
+        if any(not junk(e) for e in (other or [])
+               if e.get("direct") or e.get("resolve") or e.get("t4")):
+            return []
+    return eps
+
+
+def invalidate_variety_cfg() -> None:
+    global _VARIETY_CFG
+    _VARIETY_CFG = (0.0, True, ())
+
+
 def _cache_cfg() -> tuple[int, int, float]:
     """读取 titles.json 缓存裁剪/落盘策略（条数上限、字节上限、防抖秒）。
     config 在函数内导入，避免与 config->providers 形成模块加载环。"""
@@ -148,8 +206,9 @@ class Store:
 
     def _direct_eps(self, brief: dict, line: str) -> list[dict]:
         # 可直接播放，或可按需解析的播放页（/share/<id>）
-        return [e for e in brief.get("lines", {}).get(line, [])
-                if e.get("direct") or e.get("resolve") or e.get("t4")]
+        eps = [e for e in brief.get("lines", {}).get(line, [])
+               if e.get("direct") or e.get("resolve") or e.get("t4")]
+        return variety_main_episodes(brief, eps)
 
     def _regular_rows(self, brief):
         rows = {}

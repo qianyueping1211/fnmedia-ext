@@ -652,6 +652,10 @@ pre.log{max-height:240px;overflow:auto;background:#211f1b;color:#e9e4dc;border-r
           <div class="row"><input type="text" id="kwAdd" placeholder="添加关键词后回车" style="flex:1"/>
             <button class="small" type="button" onclick="addKw()">添加</button></div>
         </label>
+        <label class="switch-row"><input type="checkbox" id="varietyMain"/>
+          <span>综艺只显示正片<span class="sub">仅对综艺生效：选集和集数去掉花絮、预告、加更、会员版、超前点映等；某条线路被全部滤掉时保留原样</span></span></label>
+        <label class="field"><span>综艺非正片关键词 <span class="muted sm">集名包含任一词即去掉，逗号分隔</span></span>
+          <textarea id="varietyKw" rows="3"></textarea></label>
         <div class="btn-row"><button class="primary small" onclick="saveCfg()">保存设置</button></div>
       </div>
 
@@ -2027,7 +2031,10 @@ async function resetKw(){
   else toast("失败","fail");
 }
 async function saveCfg(){
-  const body={max_per_keyword:parseInt($("maxn").value)||12,filter_junk:$("junk").checked,online_first:$("onlineFirst").checked};
+  const body={max_per_keyword:parseInt($("maxn").value)||12,filter_junk:$("junk").checked,online_first:$("onlineFirst").checked,
+    variety_main_only:$("varietyMain").checked,
+    variety_extra_keywords:($("varietyKw").value||"").split(/[,，、\s]+/).map(x=>x.trim()).filter(Boolean)};
+  if(!body.variety_extra_keywords.length)delete body.variety_extra_keywords;
   const r=await jpost("/v/api/ext/config",body);
   if(r.code===0){toast("已保存");Object.assign(CFG,body);}else toast("保存失败 "+r.msg,"fail");
 }
@@ -2179,6 +2186,8 @@ async function init(){
     KWS=Array.isArray(CFG.junk_keywords)?CFG.junk_keywords.slice():[];
     $("maxn").value=CFG.max_per_keyword;
     $("junk").checked=CFG.filter_junk;
+    $("varietyMain").checked=CFG.variety_main_only!==false;
+    $("varietyKw").value=(Array.isArray(CFG.variety_extra_keywords)?CFG.variety_extra_keywords:[]).join("，");
     $("onlineFirst").checked=CFG.online_first!==false;
     $("lineFastest").checked=CFG.line_fastest!==false;
     $("lineAutofail").checked=CFG.line_autofail!==false;
