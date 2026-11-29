@@ -3732,6 +3732,130 @@ async def ext_hidden_restore(request: Request):
     return {"code": 0 if ok else 404, "msg": "restored" if ok else "not found"}
 
 
+# custom: 管理页「资源探测」——输入片名，看热播里的对应条目与绑定状态，并对每个
+# 资源站（含已停用的）实时搜索，每条线路只试第 1 集能否起播。只读诊断：不改绑定、
+# 不记源健康、不写日志里的地址。
+_PROBE_SEARCH_TIMEOUT = 8.0
+_PROBE_PLAY_TIMEOUT = 10.0
+_PROBE_MAX_HITS = 3
+_PROBE_MAX_LINES = 3
+
+
+def _probe_chart_rows(q: str) -> list[dict]:
+    want = _norm_title(q)
+    rows, seen = [], set()
+    if not want:
+        return rows
+    for cat, _t, _g in chartmod.CHART_CATEGORIES:
+        for it in list(chart_cache._charts.get(cat) or []):
+            g = it.get("guid")
+            if not g or g in seen or want not in _norm_title(it.get("title", "")):
+                continue
+            seen.add(g)
+            bound = store.get_title_by_guid(g)
+            matches = _chart_binding_matches(g, bound)
+            try:
+                state = _chart_resource_status(g)["state"]
+            except Exception:  # noqa: BLE001
+                state = "unknown"
+            rows.append({
+                "guid": g, "title": it.get("title", ""), "year": it.get("year", ""),
+                "cat": cat, "cover": inj._poster(it.get("cover") or ""),
+                "hidden": hiddentitles.is_hidden(it), "state": state,
+                "bound": ({"title": bound.get("title", ""), "year": bound.get("year", ""),
+                           "lines": {k: len(v or []) for k, v in (bound.get("lines") or {}).items()}}
+                          if bound else None),
+                "bound_ok": matches})
+    return rows[:10]
+
+
+async def _probe_first_episode(title, line_name: str, episodes: list, request: Request) -> dict:
+    eps = [e for e in episodes if e.direct or e.resolve]
+    out = {"line": line_name, "episodes": len(episodes), "playable_eps": len(eps)}
+    if not eps:
+        out.update(ok=False, reason="没有可播地址")
+        return out
+    ep = eps[0]
+    cand = dict(ep.__dict__, line=f"{title.provider}::{line_name}", index=0,
+                ep_title=ep.title, title=title.title, headers=ep.headers or {},
+                m3u8=bool(re.search(r"\.m3u8(\?|$)", ep.url or "", re.I)))
+    out["ep_title"] = ep.title
+    out["kind"] = "m3u8" if cand["m3u8"] else ("播放页" if ep.resolve else "其它")
+    holder: dict = {}
+    tok = _PROBE_NET.set(holder)
+    t0 = time.monotonic()
+    try:
+        lat = await asyncio.wait_for(_probe_latency(cand, request), timeout=_PROBE_PLAY_TIMEOUT)
+    except asyncio.TimeoutError:
+        lat, holder["timeout"] = None, True
+    except Exception:  # noqa: BLE001
+        lat = None
+    finally:
+        _PROBE_NET.reset(tok)
+    out["ms"] = int((time.monotonic() - t0) * 1000)
+    out["ok"] = lat is not None
+    if lat is None:
+        out["reason"] = ("超时" if holder.get("timeout") else
+                         "源站连不上" if holder.get("unreachable") else "地址失效或不是视频")
+    return out
+
+
+async def _probe_one_source(src: dict, q: str, year: str, request: Request) -> dict:
+    row = {"id": src.get("id"), "name": src.get("name") or src.get("id"),
+           "enabled": bool(src.get("enabled")), "kind": src.get("kind") or "cms",
+           "dead": False, "hits": []}
+    try:
+        row["dead"] = sourcehealth.is_dead(str(src.get("id") or ""))
+    except Exception:  # noqa: BLE001
+        pass
+    t0 = time.monotonic()
+    try:
+        async with httpx.AsyncClient(follow_redirects=True, timeout=_PROBE_SEARCH_TIMEOUT) as cli:
+            found = await asyncio.wait_for(providers.search_source(cli, src, q),
+                                           timeout=_PROBE_SEARCH_TIMEOUT)
+    except asyncio.TimeoutError:
+        row.update(ms=int((time.monotonic() - t0) * 1000), error="搜索超时")
+        return row
+    except Exception as exc:  # noqa: BLE001
+        row.update(ms=int((time.monotonic() - t0) * 1000), error=type(exc).__name__)
+        return row
+    row["ms"] = int((time.monotonic() - t0) * 1000)
+    want = _norm_title(q)
+    scored = []
+    for t in found:
+        n = _norm_title(t.title)
+        if want not in n and n not in want:
+            continue
+        exact = n == want and (not year or not t.year or str(t.year) == str(year))
+        scored.append((0 if exact else 1, t, exact))
+    scored.sort(key=lambda x: x[0])
+    row["total"] = len(found)
+    for _r, t, exact in scored[:_PROBE_MAX_HITS]:
+        hit = {"title": t.title, "year": t.year, "remarks": t.remarks, "exact": exact,
+               "type": t.type_name, "lines": []}
+        items = list((t.sources or {}).items())[:_PROBE_MAX_LINES]
+        if items:
+            hit["lines"] = list(await asyncio.gather(
+                *(_probe_first_episode(t, name, eps or [], request) for name, eps in items)))
+        row["hits"].append(hit)
+    return row
+
+
+@app.get("/v/api/ext/probe")
+async def ext_probe(request: Request):
+    q = (request.query_params.get("q") or "").strip()[:60]
+    if not q:
+        return {"code": 400, "msg": "请输入片名"}
+    charts = _probe_chart_rows(q)
+    year = request.query_params.get("year") or (charts[0]["year"] if charts else "")
+    sources = [s for s in config.all_sources() if s.get("api") or s.get("kind") == "t4"]
+    rows = list(await asyncio.gather(*(_probe_one_source(s, q, year, request) for s in sources)))
+    rows.sort(key=lambda r: (not any(l.get("ok") for h in r["hits"] for l in h["lines"]),
+                             not r["hits"], not r["enabled"]))
+    _log.info("admin probe sources=%d charts=%d", len(rows), len(charts))
+    return {"code": 0, "data": {"q": q, "year": year, "charts": charts, "sources": rows}}
+
+
 @app.get("/v/api/v1/item/{guid}")
 async def item_detail(guid: str, request: Request):
     # A confirmed local episode/movie must expose its real native file details

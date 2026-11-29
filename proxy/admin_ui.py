@@ -736,6 +736,15 @@ pre.log{max-height:240px;overflow:auto;background:#211f1b;color:#e9e4dc;border-r
       </div>
 
       <div class="card">
+        <div class="card-title">资源探测</div>
+        <div class="hint">输入片名：查看热播里的对应条目和绑定状态，并实时搜索所有资源站（含已停用的），每条线路只试第 1 集能否起播。只读，不改任何设置。</div>
+        <div class="row" style="margin-top:8px;gap:8px">
+          <input type="text" id="probeQ" placeholder="例如：交换生活的我们" style="flex:1" onkeydown="if(event.key==='Enter')runProbe()">
+          <button class="small" id="probeBtn" onclick="runProbe()">探测</button></div>
+        <div id="probeBox" class="stack" style="margin-top:8px"></div>
+      </div>
+
+      <div class="card">
         <div class="card-title">已隐藏的热播条目 <span class="badge" id="hiddenN"></span>
           <button class="small" style="margin-left:auto" onclick="loadHidden()">刷新</button></div>
         <div class="hint">在热播/榜单里“删除”的片子不再显示；只隐藏，不删除任何文件。恢复后下次刷新列表重新出现。</div>
@@ -1875,6 +1884,41 @@ async function importCmsFile(input){
 }
 
 /* ---------- 搜索设置 / 噪音词 / 缓存 ---------- */
+async function runProbe(){
+  const q=(document.getElementById("probeQ").value||"").trim(),box=document.getElementById("probeBox"),btn=document.getElementById("probeBtn");
+  if(!q){toast("请输入片名");return;}
+  btn.disabled=true;box.innerHTML='<div class="muted sm">正在搜索所有资源站并试播第 1 集，约 10–20 秒…</div>';
+  try{
+    const r=await jget("/v/api/ext/probe?q="+encodeURIComponent(q));
+    if(!r||r.code!==0){box.innerHTML='<div class="muted sm">'+esc((r&&r.msg)||"探测失败")+'</div>';return;}
+    const d=r.data,st={ready:"已绑定片源",pending:"正在找片源",unavailable:"没有找到片源"};
+    let h='<div class="sm" style="font-weight:600">热播条目</div>';
+    if(!d.charts.length)h+='<div class="muted sm">热播/榜单里没有这个片名</div>';
+    h+=d.charts.map(c=>'<div class="subrow" style="align-items:flex-start;gap:10px">'
+      +(c.cover?'<img src="'+esc(c.cover)+'" referrerpolicy="no-referrer" style="width:54px;height:76px;object-fit:cover;border-radius:6px">':'')
+      +'<div style="flex:1"><div>'+esc(c.title)+' <span class="muted sm">'+esc(c.year||"")+' · '+esc(c.cat)+'</span>'
+      +(c.hidden?' <span class="badge">已隐藏</span>':'')+'</div>'
+      +'<div class="sm">状态：'+esc(st[c.state]||c.state)+'</div>'
+      +(c.bound?'<div class="muted sm">绑定到：'+esc(c.bound.title)+' '+esc(c.bound.year||"")+(c.bound_ok?'':'（片名/年份不符，未采用）')
+        +'<br>线路：'+(Object.entries(c.bound.lines).map(([k,n])=>esc(k)+' '+n+'集').join('，')||'无')+'</div>'
+        :'<div class="muted sm">当前没有缓存的绑定记录</div>')
+      +'</div></div>').join("");
+    h+='<div class="sm" style="font-weight:600;margin-top:10px">各资源站（年份按 '+esc(d.year||"不限")+' 比对）</div>';
+    h+=d.sources.map(s=>{
+      let head=esc(s.name)+(s.enabled?'':' <span class="badge">已停用</span>')+(s.dead?' <span class="badge">健康熔断中</span>':'')
+        +' <span class="muted sm">'+(s.ms!=null?s.ms+'ms':'')+'</span>';
+      let body;
+      if(s.error)body='<span class="muted sm">'+esc(s.error)+'</span>';
+      else if(!s.hits.length)body='<span class="muted sm">没有这个片名'+(s.total?'（返回 '+s.total+' 条其它结果）':'')+'</span>';
+      else body=s.hits.map(x=>'<div class="sm">'+(x.exact?'✅ ':'≈ ')+esc(x.title)+' '+esc(x.year||"")+' <span class="muted">'+esc(x.remarks||"")+'</span>'
+        +x.lines.map(l=>'<div class="muted sm" style="margin-left:14px">'+esc(l.line)+'：'+l.episodes+'集，第1集'
+          +(l.ok?' <b style="color:#2e7d32">可播</b> '+l.ms+'ms':' <b style="color:#c62828">不可播</b>（'+esc(l.reason||"")+'）')
+          +(l.kind?' · '+esc(l.kind):'')+'</div>').join("")+'</div>').join("");
+      return '<div class="subrow" style="display:block"><div>'+head+'</div>'+body+'</div>';}).join("");
+    box.innerHTML=h;
+  }catch(e){box.innerHTML='<div class="muted sm">探测失败：'+esc(e.message||String(e))+'</div>';}
+  finally{btn.disabled=false;}
+}
 async function loadHidden(){
   const box=document.getElementById("hiddenBox"),n=document.getElementById("hiddenN");
   if(!box)return;
