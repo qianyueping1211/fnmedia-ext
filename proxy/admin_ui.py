@@ -1887,7 +1887,7 @@ async function importCmsFile(input){
 async function runProbe(){
   const q=(document.getElementById("probeQ").value||"").trim(),box=document.getElementById("probeBox"),btn=document.getElementById("probeBtn");
   if(!q){toast("请输入片名");return;}
-  btn.disabled=true;box.innerHTML='<div class="muted sm">正在搜索所有资源站并试播第 1 集，约 10–20 秒…</div>';
+  btn.disabled=true;box.innerHTML='<div class="muted sm">正在搜索所有资源站并试播第 1 集，约 15–25 秒…</div>';
   try{
     const r=await jget("/v/api/ext/probe?q="+encodeURIComponent(q));
     if(!r||r.code!==0){box.innerHTML='<div class="muted sm">'+esc((r&&r.msg)||"探测失败")+'</div>';return;}

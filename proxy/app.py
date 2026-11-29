@@ -3735,7 +3735,7 @@ async def ext_hidden_restore(request: Request):
 # custom: 管理页「资源探测」——输入片名，看热播里的对应条目与绑定状态，并对每个
 # 资源站（含已停用的）实时搜索，每条线路只试第 1 集能否起播。只读诊断：不改绑定、
 # 不记源健康、不写日志里的地址。
-_PROBE_SEARCH_TIMEOUT = 8.0
+_PROBE_SEARCH_TIMEOUT = 13.0
 _PROBE_PLAY_TIMEOUT = 10.0
 _PROBE_MAX_HITS = 3
 _PROBE_MAX_LINES = 3
@@ -3816,7 +3816,8 @@ async def _probe_one_source(src: dict, q: str, year: str, request: Request) -> d
         pass
     t0 = time.monotonic()
     try:
-        async with httpx.AsyncClient(follow_redirects=True, timeout=_PROBE_SEARCH_TIMEOUT) as cli:
+        # 与正式搜索同一客户端：遵循管理页代理模式（off/on/auto）与 DNS 设置
+        async with netutil.async_client() as cli:
             found = await asyncio.wait_for(providers.search_source(cli, src, q),
                                            timeout=_PROBE_SEARCH_TIMEOUT)
     except asyncio.TimeoutError:
@@ -3854,6 +3855,11 @@ async def ext_probe(request: Request):
         return {"code": 400, "msg": "请输入片名"}
     charts = _probe_chart_rows(q)
     year = request.query_params.get("year") or (charts[0]["year"] if charts else "")
+    # 命中热播时用热播的标准片名去搜（与正式绑定一致）；否则用输入去掉空格
+    if charts and _norm_title(charts[0]["title"]) == _norm_title(q):
+        q = charts[0]["title"]
+    elif not charts:
+        q = re.sub(r"\s+", "", q) or q
     sources = [s for s in config.all_sources() if s.get("api") or s.get("kind") == "t4"]
     rows = list(await asyncio.gather(*(_probe_one_source(s, q, year, request) for s in sources)))
     rows.sort(key=lambda r: (not any(l.get("ok") for h in r["hits"] for l in h["lines"]),
