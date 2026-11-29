@@ -33,8 +33,10 @@ class SearchCountTests(unittest.IsolatedAsyncioTestCase):
         b=show();st=sm.Store();st._titles={b['guid']:b};st._rebuild_index()
         with patch.object(app,'store',st),patch.object(sm,'store',st),patch.object(app,'_chart_binding_matches',return_value=True),patch.object(app,'start_resolve_chart',side_effect=AssertionError('no lookup')):
             row=app.chart_card({'guid':b['guid'],'cat':'tv','title':b['title'],'year':'2026'})
-            self.assertEqual(row['local_number_of_seasons'],1)
-            self.assertEqual(row['local_number_of_episodes'],3)
+            # custom: 热榜卡片不展示集数（详情页仍显示）
+            self.assertEqual(row['local_number_of_seasons'],0)
+            self.assertEqual(row['local_number_of_episodes'],0)
+            self.assertEqual(row['number_of_episodes'],0)
             movie=app.chart_card({'guid':b['guid'],'cat':'movie','title':b['title'],'year':'2026'})
             self.assertEqual(movie['local_number_of_seasons'],0)
             self.assertEqual(movie['local_number_of_episodes'],0)

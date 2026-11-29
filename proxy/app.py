@@ -350,15 +350,8 @@ def chart_card(item: dict) -> dict:
     title = item["title"]
     guid = item["guid"]
     poster = _chart_poster()
-    counts = {}
-    if typ == "TV":
-        bound = store.get_title_by_guid(guid)
-        if bound and _chart_binding_matches(guid,bound):
-            episodes = inj._ep_count(bound)
-            counts = {"number_of_seasons":inj._season_count(bound),
-                      "number_of_episodes":episodes,
-                      "local_number_of_seasons":inj._season_count(bound) if episodes else 0,
-                      "local_number_of_episodes":episodes}
+    # custom: 热榜海报卡不展示集数（与绑定前一致：1 季、0 集）。集数只在详情页显示，
+    # 避免首页卡片停留在旧集数（App 返回首页不重拉列表）及综艺合并集数误导。
     row = {
         "guid": guid,
         # TV/盒子端(Flutter)列表模型要求 video_guid/path/runtime，缺失会整库“加载失败”；
@@ -404,7 +397,6 @@ def chart_card(item: dict) -> dict:
         "single_child_guid": "",
         "file_name": "",
     }
-    row.update(counts)
     return _vod_directory_card(row)
 
 
