@@ -4477,6 +4477,9 @@ async def _stream_list_impl(guid: str, request: Request, *, options: dict | None
                 target = store.get_episode_target(resume_guid)
         else:
             target = store.resolve_media_guid(media_guid(guid))
+        # custom: 与 stream / play/play / media/range 同一规则：停用资源站换首条启用线，
+        # 分享页线换同站直链线；否则 play_link 仍指向已关闭的资源站。
+        target = _effective_play_target(target, request)
     quals = _qualities(target) if target else []
     if target and target.get("t4"):
         # Menus never start a media probe. Reuse an exact episode/line result.

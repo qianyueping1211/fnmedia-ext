@@ -91,6 +91,12 @@ def media_type_name(primary: str, fallback: str = "") -> str:
 
 
 def is_tv(b: dict) -> bool:
+    # custom: 豆瓣榜单明确是“电影”的绑定，合并多源线路后可能出现“HD中字/TC”等多个
+    # 版本条目，不能因条目数 >1 改判为剧集（否则详情页显示“季 1 集 1”、网页端
+    # 电影路由与剧集数据不一致而进不去页面）。
+    chart = b.get("chart") if isinstance(b, dict) else None
+    if isinstance(chart, dict) and chart.get("cat") == "movie":
+        return False
     typ = (b.get("type_name") or "").strip()
     # 明确的电影类型（含动画电影、纪录片等）一律作为单部电影点开即播。
     # 苹果 CMS 一部电影在每条线路里也是 1 个“正片”条目，不能因此误判成 TV。
