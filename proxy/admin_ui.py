@@ -432,7 +432,7 @@ pre.log{max-height:240px;overflow:auto;background:#211f1b;color:#e9e4dc;border-r
           <span>在飞牛影视媒体库显示热门四库
             <span class="sub">热门电影 · 热门剧集 · 热门动漫 · 热门综艺（独立开关，不影响海量四库）</span></span>
         </label>
-        <div class="field">
+        <div class="field" id="hotFineBox" style="margin:2px 0 10px 28px;padding:4px 0 4px 14px;border-left:3px solid var(--line,#ddd)">
           <span>热门库首页显示视频分类目录（四库分别设置）</span>
           <div style="display:grid;grid-template-columns:auto auto;gap:6px 24px;justify-content:start;margin-top:6px">
             <label><input type="checkbox" id="hotFineCat-movie"/> 热门电影：显示分类</label>
@@ -1549,6 +1549,7 @@ function renderLibrary(){
   {const v=CFG.hot_fine_categories,a=CFG.hot_fine_show_all;for(const c of ["movie","tv","anime","variety"]){const el=$("hotFineCat-"+c);
     if(el)el.checked=(v&&typeof v==="object")?!!v[c]:!!v;
     const ea=$("hotFineAll-"+c);if(ea)ea.checked=(a&&typeof a==="object")?a[c]!==false:a!==false;}}
+  syncHotFineBox();
   if($("catEnabled"))$("catEnabled").checked=CFG.catalog_library_enabled!==false;
   if($("catEthics"))$("catEthics").checked=CFG.catalog_ethics_enabled===true;
   if($("t4Enabled"))$("t4Enabled").checked=CFG.t4_library_enabled!==false;
@@ -2061,6 +2062,22 @@ async function probeRebind(btn){
   }catch(e){btn.textContent="重新绑定失败";}
   btn.disabled=false;
 }
+// custom: 分类设置是「显示热门四库」的子配置；「含全部」依赖同行「显示分类」
+function syncHotFineBox(){
+  const on=!!($("hotEnabled")&&$("hotEnabled").checked),box=$("hotFineBox");
+  if(box){box.style.opacity=on?"1":".45";}
+  for(const c of ["movie","tv","anime","variety"]){
+    const cat=$("hotFineCat-"+c),all=$("hotFineAll-"+c);
+    if(cat)cat.disabled=!on;
+    if(all){all.disabled=!on||!(cat&&cat.checked);
+      if(all.parentElement)all.parentElement.style.opacity=all.disabled?".45":"1";}
+  }
+}
+document.addEventListener("DOMContentLoaded",()=>{
+  const ids=["hotEnabled"].concat(["movie","tv","anime","variety"].map(c=>"hotFineCat-"+c));
+  for(const id of ids){const el=$(id);if(el)el.addEventListener("change",syncHotFineBox);}
+  syncHotFineBox();
+});
 // custom: 局域网内免登录管理
 async function loadLanAdmin(){
   try{const w=await (await fetch("/v/api/ext/whoami")).json();const d=(w&&w.data)||{};

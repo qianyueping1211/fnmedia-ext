@@ -97,6 +97,8 @@ class HotLibSwitchUiTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(f'id="hotFineAll-{c}"', html)
         self.assertIn("hot_fine_categories:", html)
         self.assertIn("与海量片库无关", html)
+        self.assertIn('id="hotFineBox"', html)
+        self.assertIn("function syncHotFineBox(", html)
 
     async def test_config_api_accepts_switch_as_bool(self):
         body = json.dumps({"hot_fine_categories": {"tv": 1, "movie": 0, "bogus": 1}}).encode()
@@ -122,3 +124,12 @@ class CmsFacetTests(unittest.TestCase):
         cats = charts.hot_categories("movie", [item], lambda it: charts.cms_facets("动作片", "美国"))
         self.assertEqual([c["title"] for c in cats], ["动作片", "欧美电影"])
         self.assertEqual(charts.cms_facets("国产剧", "大陆"), ({"中国大陆"}, set()))
+
+
+class CustomConfigKeysTests(unittest.TestCase):
+    def test_custom_keys_are_registered_so_save_keeps_them(self):
+        # config.save 只写入已登记的键；漏登记会“保存成功却没存进去”（custom.39 的 bug）
+        import config as cfgmod
+        for k in ("hot_fine_categories", "hot_fine_show_all", "admin_lan_bypass",
+                  "variety_main_only", "variety_extra_keywords"):
+            self.assertIn(k, cfgmod.DEFAULTS, k)
