@@ -39,7 +39,7 @@ api.watchResource=(guid,update)=>{
    if(!active)return;if(!r.ok){if(r.status===403||r.status===404)active=false;return}
    const value=await r.json();if(!active)return;
    if(value.code===0&&value.data?.state==='ready'){
-    titles.add(guid);const revision=value.data.revision||'ready';
+    titles.add(guid);const revision=value.data.shape||value.data.revision||'ready';
     if(published!==revision){published=revision;update('ready')}
     if(value.data.collecting!==true)active=false;return;
    }

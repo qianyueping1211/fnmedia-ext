@@ -7072,7 +7072,17 @@ def _chart_resource_status(guid: str) -> dict:
         _RESOURCE_STATE_TS[guid] = previous
         while len(_RESOURCE_STATE_TS) > 2048:
             _RESOURCE_STATE_TS.pop(next(iter(_RESOURCE_STATE_TS)))
+    # custom: 页面可见形状（季数×集数）。网页端只在它变化时刷新详情页；只多合并了线路
+    # （revision 变、选集不变）不再整页重载（原来一次绑定会连刷两次）。
+    shape = ""
+    if ready:
+        try:
+            shape = f"{inj._season_count(bound)}x{len(store.tv_episode_guids(guid))}" \
+                if inj.is_tv(bound) else "movie"
+        except Exception:  # noqa: BLE001
+            shape = revision
     return {"state": state, "collecting": collecting, "revision": revision,
+            "shape": shape,
             "retry_after_ms": 800 if state == "pending" else 0,
             "updated_at": previous[2]}
 
