@@ -2313,6 +2313,64 @@ def prefetch_folder_binding(guid: str) -> None:
         pass
 
 
+# custom: 海量库冷片「不进详情页直接起播」（卡片悬停播放 / 分类页播放）时没有任何线路，
+# 播放器停在占位等待，却没有人去触发按片名找线（榜单片有 start_resolve_chart，
+# 海量库片没有）。这里在“完全没有线路”时补一次与详情页完全相同的后台绑定
+# （_start_folder_bind，单飞 + 同代际完成即不再重搜）。不改竞速/选线/清单/分片。
+_CAT_MG_CACHE: dict[str, str] = {}
+_CAT_KICK_AT: dict[str, float] = {}
+
+
+def _catalog_guid_by_media(mg: str) -> str:
+    if not mg:
+        return ""
+    hit = _CAT_MG_CACHE.get(mg)
+    if hit:
+        return hit
+    og = store.online_guid_by_media(mg) or ""
+    if not og:
+        try:
+            with catalog._lock:
+                pools = [list(v) for v in catalog._dense.values()]
+            for briefs in pools:
+                for b in briefs:
+                    g = b.get("guid") or ""
+                    if g and (media_guid(g) == mg or video_guid(g) == mg):
+                        og = g
+                        break
+                if og:
+                    break
+        except Exception:  # noqa: BLE001
+            og = ""
+    if og:
+        if len(_CAT_MG_CACHE) > 4096:
+            _CAT_MG_CACHE.clear()
+        _CAT_MG_CACHE[mg] = og
+    return og
+
+
+def _kick_catalog_bind(mg: str) -> bool:
+    """无线路的海量库片：后台启动一次详情页同款绑定。返回是否已触发/已在进行。"""
+    try:
+        now = _clock.monotonic()
+        if now - _CAT_KICK_AT.get(mg, 0.0) < 3.0:
+            return False
+        _CAT_KICK_AT[mg] = now
+        if len(_CAT_KICK_AT) > 4096:
+            _CAT_KICK_AT.clear()
+        og = _catalog_guid_by_media(mg)
+        if not og or chart_cache.is_chart_guid(og):
+            return False
+        cur = store.get_title_by_guid(og)
+        if cur and (cur.get("lines") or {}):
+            return False
+        _start_folder_bind(og)
+        return True
+    except Exception:  # noqa: BLE001
+        _log.debug("catalog bind kick failed", exc_info=True)
+        return False
+
+
 async def ensure_folder_bound(guid: str, *, force: bool = False) -> dict | None:
     """Bind this title on demand within the foreground budget; background work continues."""
     fut = _start_folder_bind(guid, force=force)
@@ -12023,6 +12081,7 @@ async def play_play(request: Request):
         start_resolve_chart(chart_guid_by_media(mg))
         return _instant_play_response(mg, body.get("video_guid", ""))
     if not base_target:
+        _kick_catalog_bind(mg)
         # 我们的 guid 解析不到 = 链接已失效（4xx + 枚举），不把官方
         # "200 + Auth Failed" 透传给客户端；官方 guid 未知则照旧 forward。
         if store.media_guid_known(mg):
@@ -15752,6 +15811,8 @@ async def hls_preset(mg: str, request: Request):
         start_resolve_chart(_cg)
     picked = _pick_episode(mg, request)
     if not picked:
+        if not _cg:
+            _kick_catalog_bind(mg)
         return _placeholder_master_response(idx0, mg, request)
     # 起播即跳过已知坏线（用户显式选线除外）
     picked = _dodge_known_bad(picked, request)
@@ -16135,6 +16196,8 @@ async def _hls_main_impl(mg: str, request: Request):
                 or (og == mg and _pick_episode(mg_eff, request))):
             # 非榜单片也给一次后台按片名找线机会（由 preset/点击侧已触发则复用）。
             # 始终回【直播式】占位（无 ENDLIST，播放器持续重拉不报错）。
+            if not og:
+                _kick_catalog_bind(mg)
             return _placeholder_playlist_response(mg, request=request)
         # 已绑定：落入正常流程（继续按下面的 query 决定线路；phwait 不指定具体线，
         # 走默认/竞速），播放真实清单。
