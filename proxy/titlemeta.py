@@ -165,6 +165,10 @@ async def prime(kind,title,year):
     schedule(*identity)
 
 
+_NEG_DISK_TTL=7*86400
+_NEG_MEMORY_TTL=6*3600
+
+
 def schedule(kind,title,year):
     identity=key(kind,title,year)
     if not identity or not episodeart.enabled():return None
@@ -174,7 +178,16 @@ def schedule(kind,title,year):
     except RuntimeError:return None
     async def run():
         data={};ttl=900
-        try:data=await asyncio.wait_for(_load(identity),timeout=9)
+        try:
+            # custom: 「TMDb 上查不到」落盘 7 天，重启后也不再反复联网搜索
+            if await artcache.get(('title-negative-v1',identity)):
+                ttl=_NEG_MEMORY_TTL
+            else:
+                generation=artcache._generation
+                data=await asyncio.wait_for(_load(identity),timeout=9)
+                if not data and episodeart._CLIENT is not None:
+                    await artcache.put(('title-negative-v1',identity),b'1',generation,ttl=_NEG_DISK_TTL)
+                    ttl=_NEG_MEMORY_TTL
         except (asyncio.TimeoutError,ValueError,TypeError,KeyError,AttributeError):ttl=30
         except httpx.HTTPError:ttl=30
         finally:_PENDING.pop(identity,None)

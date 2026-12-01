@@ -46,6 +46,8 @@ class TitleMetadataTests(unittest.IsolatedAsyncioTestCase):
  async def test_ambiguous_wrong_year_and_mismatched_detail_fail_closed(self):
   for results in ([{'id':42,'title':'每时每刻','release_date':'2025-01-01'}],[{'id':i,'title':'每时每刻','release_date':'2026-01-01'} for i in (42,43)]):
    await titlemeta.stop();calls=[]
+   # custom: 「查不到」会落盘 7 天；本用例逐个场景验证，场景之间清掉该记录
+   await artcache.delete(('title-negative-v1',titlemeta.key('movie','每时每刻','2026')))
    def handler(req):calls.append(req);return httpx.Response(200,json={'results':results})
    episodeart._CLIENT=httpx.AsyncClient(transport=httpx.MockTransport(handler))
    self.assertEqual(await titlemeta.resolve('movie','每时每刻','2026'),{});self.assertEqual(len(calls),1)
@@ -53,6 +55,7 @@ class TitleMetadataTests(unittest.IsolatedAsyncioTestCase):
   def changed(req):
    if '/search/' in req.url.path:return self.handler(req)
    return httpx.Response(200,json={'id':42,'title':'另一电影','release_date':'2026-01-01','credits':{'cast':[]}})
+  await artcache.delete(('title-negative-v1',titlemeta.key('movie','每时每刻','2026')))
   episodeart._CLIENT=httpx.AsyncClient(transport=httpx.MockTransport(changed))
   self.assertEqual(await titlemeta.resolve('movie','每时每刻','2026'),{})
  async def test_cache_clear_removes_title_and_person_without_touching_settings(self):

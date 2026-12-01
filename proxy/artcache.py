@@ -21,7 +21,7 @@ def _key(key):
     return hashlib.sha256(json.dumps(key,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
 
 
-def _operate(action,key=None,value=None,generation=None):
+def _operate(action,key=None,value=None,generation=None,ttl=None):
     global _generation
     _PATH.parent.mkdir(parents=True,exist_ok=True)
     with closing(sqlite3.connect(_PATH,timeout=2)) as db, db:
@@ -44,7 +44,8 @@ def _operate(action,key=None,value=None,generation=None):
                 row=db.execute('SELECT value,expires FROM cache WHERE key=?',(digest,)).fetchone()
                 valid=row is not None and row[1]>now
                 result.append(bytes(row[0]) if valid else None)
-                if valid:db.execute('UPDATE cache SET touched=? WHERE key=?',(now,digest))
+                # custom: 读到即顺延有效期（常用数据不过期；容量上限仍按最久未用淘汰）
+                if valid:db.execute('UPDATE cache SET touched=?,expires=max(expires,?) WHERE key=?',(now,now+TTL,digest))
             return result
         if action=='delete':
             # custom: 单键删除（作废错误的 TMDb 绑定等），返回删除行数
@@ -52,13 +53,13 @@ def _operate(action,key=None,value=None,generation=None):
         if action=='get':
             row=db.execute('SELECT value,expires FROM cache WHERE key=?',(_key(key),)).fetchone()
             if row and row[1]>now:
-                db.execute('UPDATE cache SET touched=? WHERE key=?',(now,_key(key)))
+                db.execute('UPDATE cache SET touched=?,expires=max(expires,?) WHERE key=?',(now,now+TTL,_key(key)))
                 return bytes(row[0])
         if action in ('put','put_many') and generation==_generation:
             entries=[(key,value)] if action=='put' else value[:32]
             for entry,content in entries:
                 if len(content)<=1024*1024:
-                    db.execute('INSERT OR REPLACE INTO cache VALUES (?,?,?,?)',(_key(entry),content,now+TTL,now))
+                    db.execute('INSERT OR REPLACE INTO cache VALUES (?,?,?,?)',(_key(entry),content,now+(ttl or TTL),now))
             db.execute('DELETE FROM cache WHERE expires<=?',(now,))
             count,size=db.execute('SELECT count(*),coalesce(sum(length(value)),0) FROM cache').fetchone()
             if count>MAX_ROWS or size>MAX_BYTES:
@@ -68,14 +69,14 @@ def _operate(action,key=None,value=None,generation=None):
         return None
 
 
-async def call(action,key=None,value=None,generation=None):
+async def call(action,key=None,value=None,generation=None,ttl=None):
     try:
-        return await asyncio.get_running_loop().run_in_executor(_POOL,_operate,action,key,value,generation)
+        return await asyncio.get_running_loop().run_in_executor(_POOL,_operate,action,key,value,generation,ttl)
     except (OSError,sqlite3.Error):return None
 
 
 async def get(key):return await call('get',key)
-async def put(key,value,generation):return await call('put',key,value,generation)
+async def put(key,value,generation,ttl=None):return await call('put',key,value,generation,ttl)
 async def delete(key):return await call('delete',key)
 
 async def get_many(keys):return await call('get_many',keys) or [None]*len(keys)
