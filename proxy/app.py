@@ -4362,6 +4362,10 @@ def _hot_rows_all(body: dict, cat: str) -> list[dict]:
     kw = str(body.get("keyword") or body.get("q") or body.get("title") or "").strip().lower()
     if kw:
         rows = [r for r in rows if kw in (r.get("title") or "").lower()]
+    _dp = _decade_pred(body)
+    if _dp is not None:
+        rows = [r for r in rows if r.get("type") == "Directory"
+                or _dp(r.get("release_date") or r.get("air_date") or r.get("year"))]
 
     col = body.get("sort_column", "create_time")
     order = str(body.get("sort_type", "DESC")).upper()
@@ -4415,6 +4419,10 @@ def _chart_rows_all(body: dict, cat: str) -> list[dict]:
     kw = str(body.get("keyword") or body.get("q") or body.get("title") or "").strip().lower()
     if kw:
         rows = [r for r in rows if kw in (r.get("title") or "").lower()]
+    _dp = _decade_pred(body)
+    if _dp is not None:
+        rows = [r for r in rows if r.get("type") == "Directory"
+                or _dp(r.get("release_date") or r.get("air_date") or r.get("year"))]
 
     col = body.get("sort_column", "create_time")
     order = str(body.get("sort_type", "DESC")).upper()
@@ -4619,6 +4627,60 @@ def _remember_catalog_brief(guid: str) -> dict | None:
     except Exception:  # noqa: BLE001
         pass
     return cb
+
+
+_DECADE_KEYS = ("decades", "decade", "years", "year")
+
+
+def _decade_pred(body: dict):
+    """custom: 解析筛选面板的「发行年份」（Recent=今年、2020s=2020 年代……）。
+
+    返回 year(str)->bool 的判定函数；未选年份时返回 None。
+    """
+    tags = body.get("tags") if isinstance(body, dict) else None
+    vals: list[str] = []
+    if isinstance(tags, dict):
+        for k in _DECADE_KEYS:
+            v = tags.get(k)
+            if isinstance(v, (list, tuple)):
+                vals += [str(x) for x in v if x not in (None, "")]
+            elif v not in (None, ""):
+                vals.append(str(v))
+    for k in _DECADE_KEYS:
+        v = body.get(k) if isinstance(body, dict) else None
+        if isinstance(v, (list, tuple)):
+            vals += [str(x) for x in v if x not in (None, "")]
+        elif isinstance(v, str) and v:
+            vals.append(v)
+    if not vals:
+        return None
+    this_year = time.localtime(_clock.time()).tm_year
+    spans = []
+    for raw in vals:
+        v = raw.strip().lower()
+        if v in ("recent", "今年", "thisyear"):
+            spans.append((this_year, this_year))
+            continue
+        m = re.match(r"^(\d{4})s?$", v)
+        if m:
+            y = int(m.group(1))
+            spans.append((y, y + 9) if v.endswith("s") else (y, y))
+            continue
+        m = re.match(r"^(\d{2})s$", v)
+        if m:
+            y = int(m.group(1))
+            y += 1900 if y >= 30 else 2000
+            spans.append((y, y + 9))
+    if not spans:
+        return None
+
+    def pred(year) -> bool:
+        m = re.search(r"(19|20)\d{2}", str(year or ""))
+        if not m:
+            return False
+        y = int(m.group(0))
+        return any(a <= y <= b for a, b in spans)
+    return pred
 
 
 def _catalog_filter(rows: list[dict], body: dict) -> list[dict]:
@@ -6242,6 +6304,9 @@ async def _item_list_impl(request: Request, body: dict, aguid, client, parent):
                 "mdb_category": chartmod.chart_cat_mdb(_hcat), "top_dir": "",
                 "dir": "", "total": 0, "list": [], "jump_list": None}})
         _hrows = [_apply_marks(chart_card(it)) for it in _hot_category_items(_hcat, _hkey)]
+        _hdp = _decade_pred(body)
+        if _hdp is not None:
+            _hrows = [r for r in _hrows if _hdp(r.get("release_date") or r.get("air_date") or r.get("year"))]
         _ps, _st, _en = _page_args(body, len(_hrows))
         return JSONResponse({"code": 0, "msg": "", "data": {
             "mdb_name": chartmod.hot_category_title(_hcat, _hkey),
@@ -6287,8 +6352,16 @@ async def _item_list_impl(request: Request, body: dict, aguid, client, parent):
             else (page - 1) * page_size
         total = catalog.total(ccat)
         offset = max(0, min(offset, total))
-        briefs = await catalog.get_window(ccat, offset, page_size)
-        if offset == 0 and hot_first_on():
+        _dpred = _decade_pred(body)
+        _dexhausted = False
+        if _dpred is not None and (_fine or _all or not catalog_fine_on(ccat)):
+            # custom: 发行年份筛选——在已去重列表里按年份筛，按需往后翻页凑满一页
+            briefs, _dexhausted = await catalog.get_filtered_window(
+                ccat, offset, page_size, lambda b: _dpred(b.get("year")))
+        else:
+            _dpred = None
+            briefs = await catalog.get_window(ccat, offset, page_size)
+        if _dpred is None and offset == 0 and hot_first_on():
             # custom: 第一页时把已加载列表里的热门片稳定前移，之后翻页读同一顺序（不丢不重）
             if catalog.promote_first(ccat, _is_hot_brief):
                 briefs = await catalog.get_window(ccat, offset, page_size)
@@ -6320,7 +6393,10 @@ async def _item_list_impl(request: Request, body: dict, aguid, client, parent):
                 rows = _fc_cards
                 total = len(_fc_cards)
                 _is_cards = True
-        if not _is_cards and _catalog_progressive_on():
+        if _dpred is not None and not _is_cards:
+            _end = offset + len(briefs)
+            total = _end if _dexhausted else _end + 1
+        elif not _is_cards and _catalog_progressive_on():
             # custom: 分步加载——上报的总数只比已加载多 1 项；前端滚到底再请求下一页，
             # 每次响应把总数往后推，直到真正翻完。
             # 以本次请求位置为准（而非全局已缓存条数）。
@@ -7204,7 +7280,39 @@ async def guard_native_tag_list(request: Request):
     if _parse_line_folder_guid(parent):
         return JSONResponse({"code": 0, "msg": "", "data": {
             "genres": [], "tags": [], "countries": [], "years": [], "list": []}})
+    # custom: 海量/热门虚拟库与分类目录——官方后端不认识，本地给出「发行年份」一行；
+    # 分辨率/音视频规格等资源站没有的维度返回空，面板不显示无效选项。
+    _anc = request.query_params.get("ancestor_guid", "") or parent
+    if _is_virtual_dir_guid(_anc) or _is_virtual_dir_guid(parent):
+        return JSONResponse({"code": 0, "msg": "", "data": {
+            "genres": [], "resolutions": [], "color_range": [], "audio_type": [],
+            "locate": [], "decades": _virtual_decades(_anc or parent),
+            "recognition_status": []}})
     return await forward_upstream(request)
+
+
+def _virtual_decades(guid: str) -> list[str]:
+    """按库内已加载片子的年份给出年代选项（今年、2020s…），没有数据时给常用默认。"""
+    years: list[int] = []
+    try:
+        cat = CATALOG_GUID_CAT.get(guid)
+        fk = fine_lib_key(guid)
+        if fk:
+            cat = fk[len("__all__:"):] if fk.startswith("__all__:") else fk
+        if cat:
+            sk = catalog._scope_key(catalogmod.AGG_SCOPE, cat)
+            src = list((catalog._dense.get(sk) or [])[:1500])
+            years = [int(m.group(0)) for b in src
+                     for m in [re.search(r"(19|20)\d{2}", str(b.get("year") or ""))] if m]
+    except Exception:  # noqa: BLE001
+        years = []
+    now = time.localtime(_clock.time()).tm_year
+    if not years:
+        return ["Recent", "2020s", "2010s", "2000s", "1990s", "1980s"]
+    out = ["Recent"] if now in years else []
+    for d in sorted({y // 10 * 10 for y in years}, reverse=True):
+        out.append(f"{d}s")
+    return out
 
 
 @app.get("/v/api/v1/season/list/{guid}")

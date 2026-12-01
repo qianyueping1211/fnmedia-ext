@@ -789,6 +789,29 @@ class Catalog:
             pass
         return dense[offset:offset + limit]
 
+    async def get_filtered_window(self, cat: str, offset: int, limit: int, pred,
+                                  scope: str = AGG_SCOPE, max_scan: int = 1500
+                                  ) -> tuple[list[dict], bool]:
+        """custom: 按条件（如发行年份）筛选后的窗口；按需往后翻页直到凑够或扫完上限。
+
+        返回 (窗口, 是否已到尽头)。只扫已去重的密集列表，最多 max_scan 条。
+        """
+        offset = max(0, int(offset))
+        limit = max(1, min(int(limit), 100))
+        sk = self._scope_key(scope, cat)
+        want = offset + limit
+        while True:
+            dense = self._dense.setdefault(sk, [])
+            matched = [b for b in dense[:max_scan] if pred(b)]
+            if len(matched) >= want or len(dense) >= max_scan:
+                break
+            before = len(dense)
+            await self._extend_dense(scope, cat, min(max_scan, before + 100))
+            if len(self._dense.get(sk) or []) <= before:
+                return matched[offset:want], True
+        exhausted = len(matched) < want
+        return matched[offset:want], exhausted
+
     async def get_page(self, cat: str, page: int, scope: str = AGG_SCOPE) -> list[dict]:
         """取某作用域某大类第 page 页（1 起）的可播放 brief 列表（已入库）。"""
         page = max(1, int(page))
