@@ -774,6 +774,15 @@ pre.log{max-height:240px;overflow:auto;background:#211f1b;color:#e9e4dc;border-r
       </div>
 
       <div class="card">
+        <div class="card-title">选集查看（验证「只显示正片」）</div>
+        <div class="hint">输入片名，立即列出播放器里实际看到的每一集，以及被「只显示正片」过滤掉的条目。只读插件已有数据（热播榜 + 搜索/播放过的片子），不联网、不改任何设置。</div>
+        <div class="row" style="margin-top:8px;gap:8px">
+          <input type="text" id="epsQ" placeholder="例如：以后会有期" style="flex:1" onkeydown="if(event.key==='Enter')runEps()">
+          <button class="small" id="epsBtn" onclick="runEps()">查看</button></div>
+        <div id="epsBox" class="stack" style="margin-top:8px"></div>
+      </div>
+
+      <div class="card">
         <div class="card-title">资源探测</div>
         <div class="hint">输入片名：查看热播里的对应条目和绑定状态，并实时搜索所有资源站（含已停用的），每条线路只试第 1 集能否起播。只读，不改任何设置。</div>
         <div class="row" style="margin-top:8px;gap:8px">
@@ -2078,6 +2087,30 @@ document.addEventListener("DOMContentLoaded",()=>{
   for(const id of ids){const el=$(id);if(el)el.addEventListener("change",syncHotFineBox);}
   syncHotFineBox();
 });
+// custom: 选集查看
+async function runEps(){
+  const q=($("epsQ").value||"").trim(),box=$("epsBox"),btn=$("epsBtn");
+  if(!q){toast("请输入片名");return;}
+  btn.disabled=true;box.innerHTML='<div class="muted sm">查询中…</div>';
+  try{
+    const r=await jget("/v/api/ext/episodes?q="+encodeURIComponent(q));
+    if(!r||r.code!==0){box.innerHTML='<div class="muted sm">'+esc((r&&r.msg)||"查询失败")+'</div>';return;}
+    const items=r.data.items||[];
+    if(!items.length){box.innerHTML='<div class="muted sm">没有找到「'+esc(q)+'」。只能查热播榜里的片子，或搜索/播放过的片子；可以换个更短的片名再试。</div>';return;}
+    box.innerHTML=items.map(it=>{
+      const e=it.episodes;
+      let h='<div class="subrow" style="display:block"><div><b>'+esc(it.title)+'</b> <span class="muted sm">'+esc(it.year||"")+' · '+esc(it.from)+'</span></div>';
+      if(!e)return h+'<div class="muted sm">还没绑定片源：先在 App 里点开这部片子一次，再来查看。</div></div>';
+      h+='<div class="sm">'+(e.variety?'识别为综艺':'未识别为综艺（类型：'+esc(e.type_name||"空")+'），正片过滤不作用于它')
+        +' · 只显示正片'+(e.filter_on?'已开':'已关')+' · 播放器选集共 <b>'+e.rows.length+'</b> 集</div>';
+      h+='<div class="muted sm" style="max-height:300px;overflow:auto;margin-top:4px">'
+        +e.rows.map((x,i)=>(i+1)+'. '+esc(x.title)+(x.lines>1?' <span class="muted">('+x.lines+'条线路)</span>':'')).join('<br>')+'</div>';
+      const n=(e.dropped||[]).reduce((a,x)=>a+x.n,0);
+      h+='<div class="sm" style="margin-top:4px">被过滤掉 '+n+' 条'+(n?'：<span class="muted">'+e.dropped.map(x=>esc(x.title)+(x.n>1?'×'+x.n:'')).join('、')+'</span>':'')+'</div>';
+      return h+'</div>';}).join("");
+  }catch(e){box.innerHTML='<div class="muted sm">查询失败：'+esc(e.message||String(e))+'</div>';}
+  finally{btn.disabled=false;}
+}
 // custom: 局域网内免登录管理
 async function loadLanAdmin(){
   try{const w=await (await fetch("/v/api/ext/whoami")).json();const d=(w&&w.data)||{};

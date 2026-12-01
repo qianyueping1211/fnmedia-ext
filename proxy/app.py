@@ -6660,6 +6660,40 @@ async def _probe_bind_diag(guid: str) -> dict:
     return out
 
 
+@app.get("/v/api/ext/episodes")
+async def ext_episodes(request: Request):
+    """custom: 只读查看某片名在播放器里的实际选集（合并后）与「只显示正片」过滤情况。
+    不联网，范围 = 热播榜条目 + 插件已缓存的片子（搜索/播放过）；供命令行脚本 fnm-eps 使用。"""
+    q = (request.query_params.get("q") or "").strip()[:60]
+    want = _norm_title(q)
+    if not want:
+        return {"code": 400, "msg": "请提供片名，如 ?q=以后会有期"}
+    out, seen = [], set()
+    for cat, _t, _g in chartmod.CHART_CATEGORIES:
+        for it in chart_cache.items(cat):
+            g = it.get("guid")
+            if not g or g in seen or want not in _norm_title(it.get("title", "")):
+                continue
+            seen.add(g)
+            b = store.get_title_by_guid(g)
+            bound = b if (b and _chart_binding_matches(g, b)) else None
+            out.append({"from": "热播榜·" + chartmod.chart_cat_title(cat), "guid": g,
+                        "title": it.get("title", ""), "year": it.get("year", ""),
+                        "episodes": _probe_episode_view(bound) if bound else None})
+    with store._lock:
+        cached = list(store._titles.values())
+    for b in cached:
+        g = b.get("guid")
+        if not g or g in seen or want not in _norm_title(b.get("title", "")):
+            continue
+        seen.add(g)
+        out.append({"from": "已缓存", "guid": g, "title": b.get("title", ""),
+                    "year": b.get("year", ""), "episodes": _probe_episode_view(b)})
+        if len(out) >= 20:
+            break
+    return {"code": 0, "data": {"q": q, "items": out}}
+
+
 @app.post("/v/api/ext/probe/rebind")
 async def ext_probe_rebind(request: Request):
     """管理页手动「重新绑定」：清掉该热播条目的失败冷却，按正式流程立即重绑（最多等 35s）。"""
