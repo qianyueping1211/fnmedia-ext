@@ -558,7 +558,8 @@ async def _search_cms(keyword: str, sources,
                             soft_timeout: float | None = None,
                             *, early_min_wait: float | None = None,
                             early_min_results: int | None = None,
-                            progress: dict | None = None) -> list[OnlineTitle]:
+                            progress: dict | None = None,
+                            on_progress=None) -> list[OnlineTitle]:
     """纯普通 CMS 源：不限并发扇出（保留上游软超时），最大化搜索速度。
 
     与含 T4/真机源时的 Semaphore(8) 交错调度分开，避免几个慢 CMS 源占满槽位拖死其它源。
@@ -619,6 +620,8 @@ async def _search_cms(keyword: str, sources,
                                 collected.append(r)
                         except Exception:
                             pass
+                    if done and on_progress is not None:
+                        on_progress([item for rows in collected for item in rows])
                     # 过了最小等待且结果已够多：提前收手，取消在途慢源
                     total = sum(len(x) for x in collected)
                     if loop.time() >= early_gate and total >= early_min_results:
@@ -644,10 +647,12 @@ async def search_all(keyword: str, sources=None,
                      *, budget: float | None = None,
                      early_min_wait: float | None = None,
                      early_min_results: int | None = None,
-                     progress: dict | None = None) -> list[OnlineTitle]:
+                     progress: dict | None = None,
+                     on_progress=None) -> list[OnlineTitle]:
     """搜索扇出：普通 CMS 与重源使用独立调度池。
 
     ``progress`` 是可选的生产者状态字典；旧调用方仍只接收标题列表。
+    custom: ``on_progress`` 在纯 CMS 扇出中每批返回累计结果（榜单绑定提前发布）。
     """
     import asyncio
     sources = DEFAULT_SOURCES if sources is None else sources
@@ -661,6 +666,8 @@ async def search_all(keyword: str, sources=None,
             _early["early_min_results"] = early_min_results
         if progress is not None:
             _early["progress"] = progress
+        if on_progress is not None:
+            _early["on_progress"] = on_progress
         return await _search_cms(
             keyword, sources, soft_timeout if budget is None else budget, **_early)
     # Fast CMS tasks start immediately.  Only heavy sources consume the bounded

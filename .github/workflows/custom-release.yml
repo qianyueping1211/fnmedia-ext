@@ -1,0 +1,95 @@
+# custom: 自定义分支自动发布。custom/main 上 custom/REVISION 变化（或手动运行）时，
+# 用 GitHub 自己的 runner 打包 fpk 并创建 Release，插件内「版本更新」即可检测安装。
+# 发布通道由 custom/RELEASE_CHANNEL 决定：beta → 预发布（仅插件「测试版」通道可见），
+# stable → 正式版。测试通过后用 custom/PROMOTE 把预发布转正（见 custom-promote.yml）。
+name: Custom release
+
+on:
+  push:
+    branches: [custom/main]
+    paths: [custom/REVISION]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: custom-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.repository == 'qianyueping1211/fnmedia-ext'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Resolve version
+        id: v
+        run: |
+          set -euo pipefail
+          up="$(awk 'NR==1{print $1}' VERSION)"
+          rev="$(tr -d '[:space:]' < custom/REVISION)"
+          echo "up=${up}" >> "$GITHUB_OUTPUT"
+          echo "ver=${up}-custom.${rev}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${up}-custom.${rev}" >> "$GITHUB_OUTPUT"
+          ch="$(tr -d '[:space:]' < custom/RELEASE_CHANNEL 2>/dev/null || echo beta)"
+          [ "$ch" = "stable" ] || ch=beta
+          echo "channel=${ch}" >> "$GITHUB_OUTPUT"
+
+      - name: Skip if release exists
+        id: exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "${{ steps.v.outputs.tag }}" >/dev/null 2>&1; then
+            echo "skip=1" >> "$GITHUB_OUTPUT"; echo "Release 已存在，跳过"
+          else
+            echo "skip=0" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build fpk
+        if: steps.exists.outputs.skip == '0'
+        run: python custom/build_local_fpk.py --out dist
+
+      - name: Release notes
+        if: steps.exists.outputs.skip == '0'
+        run: |
+          set -euo pipefail
+          prev="$(git tag -l 'v*-custom.*' --sort=-v:refname | head -n1 || true)"
+          {
+            if [ "${{ steps.v.outputs.channel }}" = "beta" ]; then
+              echo "测试版（预发布）：仅插件「版本更新」选择「测试版」通道时可见；测试通过后转为正式版。"
+              echo
+            fi
+            echo "自定义版本：上游 v${{ steps.v.outputs.up }} + 本分支功能。"
+            echo
+            echo "本次提交："
+            if [ -n "$prev" ]; then git log --format='- %s' "${prev}..HEAD" -- . ':!custom/REVISION'
+            else git log --format='- %s' "v${{ steps.v.outputs.up }}..HEAD" 2>/dev/null || git log -20 --format='- %s'; fi
+            echo
+            echo "源码分支：https://github.com/${{ github.repository }}/tree/custom/main"
+          } > dist/release-notes.md
+          cat dist/release-notes.md
+
+      - name: Publish
+        if: steps.exists.outputs.skip == '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          f="dist/fnmedia-ext-${{ steps.v.outputs.ver }}.fpk"
+          if [ "${{ steps.v.outputs.channel }}" = "stable" ]; then
+            flags=(--latest); title="${{ steps.v.outputs.tag }}"
+          else
+            flags=(--prerelease --latest=false); title="${{ steps.v.outputs.tag }}（测试版）"
+          fi
+          gh release create "${{ steps.v.outputs.tag }}" "$f" "$f.sha256" \
+            --target "${GITHUB_SHA}" --title "$title" \
+            --notes-file dist/release-notes.md "${flags[@]}"

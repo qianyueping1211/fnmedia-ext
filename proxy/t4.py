@@ -421,3 +421,8 @@ async def probe(client: httpx.AsyncClient, source: dict, timeout: float = 8.0):
     except T4Error as exc:
         return {"ok": False, "status": 0, "elapsed_ms": int(
             (time.monotonic() - start) * 1000), "count": 0, "sample": "", "error": str(exc)}
+
+
+def coordinate_mode(brief):
+    """Season coordinates supplied by the resource provider itself."""
+    return brief.get("locator", {}).get("kind") == "t4"

@@ -38,7 +38,7 @@ _UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like
 CHART_CATEGORIES = [
     ("movie", "🎬热门电影", "Movie"),
     ("tv", "📺热门剧集", "TV"),
-    ("anime", "🌸动漫新番", "Mix"),
+    ("anime", "🌸热门动漫", "Mix"),
     ("variety", "🎤热门综艺", "Mix"),
 ]
 
@@ -361,7 +361,13 @@ class ChartCache:
 
     def items(self, cat: str) -> list[dict]:
         with self._lock:
-            return list(self._charts.get(cat, ()))
+            rows = list(self._charts.get(cat, ()))
+        # custom: 用户在热播/榜单里“删除”的条目不再显示（列表、计数、预取统一从这里取）。
+        try:
+            import hiddentitles
+            return [it for it in rows if not hiddentitles.is_hidden(it)]
+        except Exception:  # noqa: BLE001
+            return rows
 
     def reset(self) -> None:
         """清空榜单缓存（管理页一键清缓存）：内存置空并删除落盘文件，
@@ -412,7 +418,7 @@ class ChartCache:
         tmp.replace(STATE)
 
     async def refresh(self, force: bool = False) -> dict[str, Any]:
-        if self._refreshing and not force and self._task and not self._task.done():
+        if self._refreshing and self._task and not self._task.done():
             return await self._task
         loop = asyncio.get_running_loop()
         self._refreshing = True

@@ -15,6 +15,13 @@ _STATE = Path(__file__).resolve().parent.parent / "state" / "config.json"
 _LOCK = threading.RLock()
 
 # 噪音关键词：标题或备注命中则不注入（电影解说、预告、花絮、AI 漫剧等）
+# custom: 综艺只保留正片时，集名命中这些词的条目不进选集、不计集数。
+VARIETY_EXTRA_KEYWORDS = [
+    "花絮", "预告", "彩蛋", "片段", "看点", "幕后", "直拍", "纯享", "先导", "特辑",
+    "采访", "备采", "未播", "番外", "加更", "会员版", "会员专享", "超前", "抢先", "reaction",
+    "MV", "cut", "Cut", "CUT",
+]
+
 JUNK_KEYWORDS = [
     "电影解说", "影视解说", "解说", "预告片", "预告", "花絮", "抢先", "枪版",
     "AI漫剧", "漫剧", "动态漫画", "彩蛋", "删减", "片场", "开机", "特辑",
@@ -26,6 +33,9 @@ DEFAULTS = {
     "removed_ids": [],
     "max_per_keyword": 12,
     "filter_junk": True,
+    # custom: 综艺选集只保留正片（去花絮/预告/加更/会员版/超前点映等）
+    "variety_main_only": True,
+    "variety_extra_keywords": VARIETY_EXTRA_KEYWORDS,
     "junk_keywords": JUNK_KEYWORDS,
     # 在线资源前排展示（在线片库更齐全，默认前排）
     "online_first": True,

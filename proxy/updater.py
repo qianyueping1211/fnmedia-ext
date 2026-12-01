@@ -35,8 +35,12 @@ try:
 except Exception:  # pragma: no cover
     features = None
 
-REPO_SLUG = "yujian0815/fnmedia-ext"
+# custom: 安装包来自自定义分支自己的 Release（上游 + 本分支功能），而非原作者仓库。
+# 原作者仓库只用于提示「上游有新版本，需先迁移」，绝不从那里下载安装。
+REPO_SLUG = "qianyueping1211/fnmedia-ext"
 API_BASE = f"https://api.github.com/repos/{REPO_SLUG}/releases"
+UPSTREAM_SLUG = "yujian0815/fnmedia-ext"
+UPSTREAM_API = f"https://api.github.com/repos/{UPSTREAM_SLUG}/releases"
 # 检查结果缓存时长（秒）：避免频繁打 GitHub，也让管理页打开即时。
 CHECK_TTL = 30 * 60
 # 后台启动后首次检查延迟 + 周期间隔。
@@ -55,7 +59,11 @@ _STATE: dict = {
     "installed_path": "",  # 已落盘待/正在安装的 fpk
     "updated_version": "",
     "finished_at": 0.0,
+    "started_at": 0.0,     # 进入 installing 的时间（用于识别卡死的安装状态）
 }
+
+# custom: 升级脚本正常 1 分钟内结束；超过此时间仍无结果视为中断，放开重试。
+INSTALL_STALE_SECONDS = 15 * 60
 
 _ROOT = Path(__file__).resolve().parent.parent
 _STATE_FILE = Path("/tmp/fnmedia-update/state.json")
@@ -67,7 +75,7 @@ def _persist() -> None:
     try:
         _STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
         snap = {k: _STATE.get(k) for k in (
-            "last_check", "last_error", "info", "status", "progress",
+            "started_at", "last_check", "last_error", "info", "status", "progress",
             "installed_path", "updated_version", "finished_at")}
         tmp = _STATE_FILE.with_suffix(".tmp")
         tmp.write_text(json.dumps(snap, ensure_ascii=False), encoding="utf-8")
@@ -81,6 +89,31 @@ def _apply_result_text() -> str:
         return _APPLY_RESULT_FILE.read_text(encoding="utf-8").strip()
     except Exception:
         return ""
+
+
+def _reconcile_installing(snap: dict, now: float | None = None) -> bool:
+    """custom: 处理“安装中”但升级脚本没有写回结果的情况（就地修改 snap）。
+
+    - 当前运行版本已不低于目标版本（脚本被中断但代码已替换，或用户在应用中心手动安装）
+      → 视为完成；
+    - 超过 INSTALL_STALE_SECONDS 仍无结果 → 标记失败，允许重新发起更新。
+    返回是否修改。"""
+    if snap.get("status") != "installing":
+        return False
+    now = now if now is not None else time.time()
+    target = str(snap.get("updated_version") or "")
+    cur = current_version()
+    if target and _version_key(cur) >= _version_key(target):
+        snap.update(status="done", progress=f"已是 {cur}（安装已完成）",
+                    updated_version=cur, finished_at=now, last_error="")
+        return True
+    started = float(snap.get("started_at") or 0)
+    if started and now - started > INSTALL_STALE_SECONDS:
+        err = "升级脚本没有返回结果（可能被中断），请重新检查更新后再试"
+        snap.update(status="error", progress=f"更新失败：{err}", last_error=err,
+                    finished_at=now)
+        return True
+    return False
 
 
 def _restore() -> None:
@@ -108,6 +141,13 @@ def _restore() -> None:
                                 last_error=err, finished_at=time.time())
                 else:
                     snap["progress"] = "正在应用更新，等待脚本结果确认…"
+                    if not snap.get("started_at"):
+                        # 旧版本写的状态没有开始时间：用状态文件修改时间近似。
+                        try:
+                            snap["started_at"] = _STATE_FILE.stat().st_mtime
+                        except OSError:
+                            snap["started_at"] = time.time()
+                    _reconcile_installing(snap)
             _STATE.update(snap)
     except Exception:  # noqa: BLE001
         pass
@@ -184,12 +224,23 @@ def _version_key(tag: str) -> tuple:
     major = int(m.group(1)) if m else 0
     minor = int(m.group(2)) if m and m.group(2) is not None else 0
     patch = int(m.group(3)) if m and m.group(3) is not None else 0
+    # custom: 「-custom.N」是同一上游版本上的自定义修订号，排在最后一位比较：
+    # 1.4.1-beta.1 < 1.4.1-beta.1-custom.1 < 1.4.1-beta.1-custom.2 < 1.4.1-beta.2。
+    cm = re.search(r"[.\-+]custom[.\-]?(\d+)", t, re.I)
+    custom = int(cm.group(1)) if cm else 0
+    if cm:
+        t = t[:cm.start()]
     pre = re.search(r"(alpha|beta|rc)[.\-]?(\d*)", t, re.I)
     if pre:
         rank = {"alpha": 0, "beta": 1, "rc": 2}.get(pre.group(1).lower(), 1)
         num = int(pre.group(2)) if pre.group(2) else 0
-        return (major, minor, patch, 0, rank, num)
-    return (major, minor, patch, 1, 0, 0)
+        return (major, minor, patch, 0, rank, num, custom)
+    return (major, minor, patch, 1, 0, 0, custom)
+
+
+def _upstream_key(tag: str) -> tuple:
+    """去掉自定义修订号后的上游版本，用于判断上游是否出了新版。"""
+    return _version_key(tag)[:6]
 
 
 def _get_channel() -> str:
@@ -202,7 +253,7 @@ def _get_channel() -> str:
         return "stable"
 
 
-def _fetch_release_sync() -> dict | None:
+def _fetch_release_sync(api_base: str = "") -> dict | None:
     """拉取最新 Release（同步，固定在工作线程执行，绝不阻塞事件循环）。
 
     注意不能只用 /releases/latest：GitHub 的 latest 端点会跳过 prerelease，
@@ -221,7 +272,7 @@ def _fetch_release_sync() -> dict | None:
             if proxy:
                 kwargs["proxy"] = proxy
             with httpx.Client(**kwargs) as client:
-                r = client.get(f"{API_BASE}?per_page=20")
+                r = client.get(f"{api_base or API_BASE}?per_page=20")
                 if r.status_code != 200:
                     raise RuntimeError(f"GitHub 返回 {r.status_code}")
                 releases = r.json()
@@ -292,6 +343,17 @@ def check_sync(force: bool = False) -> dict:
         cur = current_version()
         info["current_version"] = cur
         info["update_available"] = is_newer(info["version"], cur)
+        # custom: 仅提示，不提供安装——上游新版需先迁移自定义分支再发布。
+        info["upstream_version"] = ""
+        info["upstream_newer"] = False
+        try:
+            up = _fetch_release_sync(UPSTREAM_API)
+            uv = (up or {}).get("tag_name", "").lstrip("vV")
+            if uv:
+                info["upstream_version"] = uv
+                info["upstream_newer"] = _upstream_key(uv) > _upstream_key(cur)
+        except Exception:  # noqa: BLE001
+            pass
         with _LOCK:
             _STATE.update(info=info, last_check=now, last_error="",
                           status="idle", progress="")
@@ -312,9 +374,16 @@ async def check(force: bool = False) -> dict:
 def _snapshot() -> dict:
     """组装状态视图（不加锁；调用方需自行确保不在写竞争中或已持锁）。"""
     info = dict(_STATE["info"]) if _STATE["info"] else None
+    cur = current_version()
+    if info and info.get("version"):
+        # custom: 本机是尚未发布的测试包（比已发布的最新版还新）。
+        try:
+            info["ahead_of_release"] = _version_key(cur) > _version_key(info["version"])
+        except Exception:  # noqa: BLE001
+            info["ahead_of_release"] = False
     return {
         "code": 0,
-        "current_version": current_version(),
+        "current_version": cur,
         "edition": "standard",
         "channel": _get_channel(),
         "status": _STATE["status"],
@@ -349,6 +418,8 @@ def _view() -> dict:
                     _STATE.update(status="error", progress=f"更新失败：{err}",
                                   last_error=err, finished_at=time.time())
                     changed = True
+            elif _reconcile_installing(_STATE):
+                changed = True
         if changed:
             _persist()
         return _snapshot()
@@ -384,6 +455,11 @@ async def start_update() -> dict:
                     "data": _snapshot()}
         _STATE["status"] = "downloading"
         _STATE["progress"] = "正在下载安装包…"
+        # custom: 立即记下本次目标版本，避免“安装中”状态与上一次的目标版本混用
+        # （否则自动恢复会拿旧目标与当前版本比较，误报“已更新到旧版本”）。
+        _STATE["updated_version"] = info.get("version") or ""
+        _STATE["started_at"] = time.time()
+        _STATE["finished_at"] = 0.0
     _persist()
 
     asyncio.get_event_loop().run_in_executor(
@@ -612,6 +688,8 @@ def _blocking_install(info: dict, binp: str) -> None:
 
         with _LOCK:
             _STATE["status"] = "installing"
+            _STATE["started_at"] = time.time()
+            _STATE["updated_version"] = info.get("version") or ""
             _STATE["progress"] = "正在应用更新（服务将短暂重启）…"
             _STATE["installed_path"] = str(pkg_path)
         _persist()
