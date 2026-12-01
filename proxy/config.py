@@ -111,6 +111,8 @@ DEFAULTS = {
     "hot_per_source": 120,    # 每个资源站最多抓取的可播条目
     "hot_pages_per_source": 6,  # 每个资源站翻“最近更新”的页数（每页约20条）
     "hot_refresh_interval": 6 * 3600,
+    # custom: 热播库根是否插入（取自海量库的）视频分类目录；默认关，热播库直接陈列榜单
+    "hot_fine_categories": False,
     # —— 海报预热（按需，不做全量后台预热）——
     # 仅在用户实际浏览海报/搜索列表时由 schedule_prewarm_title 触发轻量探活，
     # 不做无界后台拉取，避免抢占事件循环与连接池拖慢海报墙和媒体库。

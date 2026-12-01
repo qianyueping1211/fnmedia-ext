@@ -6173,8 +6173,11 @@ async def _item_list_impl(request: Request, body: dict, aguid, client, parent):
     page_size, start, end = _page_args(body, len(all_rows))
     out_rows = all_rows[start:end]
     out_rows = clientmod.normalize_cards(out_rows, client)
+    # custom: 热播库保持“直接陈列榜单海报”。上游 1.4.1 在热播库根插入的视频分类取自海量库
+    # （非榜单），且海量库关闭时点进分类恒为空；需要时可用 hot_fine_categories 打开。
     _hot_fc = _fine_category_cards(cat, client, _hg, mdb_name) \
-        if start == 0 else []
+        if (start == 0 and catalog_enabled()
+            and config.get().get("hot_fine_categories", False)) else []
     if _hot_fc:
         # 一级目录只陈列分类目录（含全部资源入口），不再平铺未分类榜单尾段。
         out_rows = _hot_fc
