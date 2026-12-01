@@ -446,6 +446,11 @@ pre.log{max-height:240px;overflow:auto;background:#211f1b;color:#e9e4dc;border-r
           </div>
           <span class="sub muted sm">勾选的库进入后先看到分类：电影按类型（动作片、喜剧片…），剧集按地区（国产剧、欧美剧、韩剧…），动漫/综艺按地区；勾选「含『全部』」时第一个是「全部」入口。分类直接来自热门榜单，与海量片库无关；不勾选则直接陈列榜单海报。</span>
         </div>
+        <label class="switch-row">
+          <input type="checkbox" id="hotFirstSort"/>
+          <span>按热门资源优先排序
+            <span class="sub">分类目录：热门片多的分类排前面（热门库按榜单名次加权，海量库按分类里的热门片数）；海量片库与其分类里的片子：同时在热门榜上的排最前</span></span>
+        </label>
         <label class="field" style="max-width:240px">
           <span>榜单自动刷新间隔（小时，1–24）</span>
           <input type="number" id="hotInterval" min="1" max="24"/>
@@ -466,6 +471,20 @@ pre.log{max-height:240px;overflow:auto;background:#211f1b;color:#e9e4dc;border-r
           <span>在飞牛影视媒体库显示海量四库
             <span class="sub">海量电影 · 海量剧集 · 海量动漫 · 海量综艺（独立开关，不影响热门四库）</span></span>
         </label>
+        <div class="field" id="catFineBox" style="margin:2px 0 10px 28px;padding:4px 0 4px 14px;border-left:3px solid var(--line,#ddd)">
+          <span>海量库首页显示视频分类目录（四库分别设置）</span>
+          <div style="display:grid;grid-template-columns:auto auto;gap:6px 24px;justify-content:start;margin-top:6px">
+            <label><input type="checkbox" id="catFineCat-movie"/> 海量电影：显示分类</label>
+            <label><input type="checkbox" id="catFineAll-movie"/> 含「全部资源」</label>
+            <label><input type="checkbox" id="catFineCat-tv"/> 海量剧集：显示分类</label>
+            <label><input type="checkbox" id="catFineAll-tv"/> 含「全部资源」</label>
+            <label><input type="checkbox" id="catFineCat-anime"/> 海量动漫：显示分类</label>
+            <label><input type="checkbox" id="catFineAll-anime"/> 含「全部资源」</label>
+            <label><input type="checkbox" id="catFineCat-variety"/> 海量综艺：显示分类</label>
+            <label><input type="checkbox" id="catFineAll-variety"/> 含「全部资源」</label>
+          </div>
+          <span class="sub muted sm">分类来自各资源站自带的分类（跨站合并同义名）；不勾选则进入后直接陈列资源列表。</span>
+        </div>
         <label class="switch-row">
           <input type="checkbox" id="catEthics"/>
           <span>在一级目录显示伦理片分类
@@ -1558,8 +1577,12 @@ function renderLibrary(){
   {const v=CFG.hot_fine_categories,a=CFG.hot_fine_show_all;for(const c of ["movie","tv","anime","variety"]){const el=$("hotFineCat-"+c);
     if(el)el.checked=(v&&typeof v==="object")?!!v[c]:!!v;
     const ea=$("hotFineAll-"+c);if(ea)ea.checked=(a&&typeof a==="object")?a[c]!==false:a!==false;}}
-  syncHotFineBox();
   if($("catEnabled"))$("catEnabled").checked=CFG.catalog_library_enabled!==false;
+  {const v=CFG.catalog_fine_categories,a=CFG.catalog_fine_show_all;for(const c of ["movie","tv","anime","variety"]){
+    const el=$("catFineCat-"+c);if(el)el.checked=(v&&typeof v==="object")?v[c]!==false:v!==false;
+    const ea=$("catFineAll-"+c);if(ea)ea.checked=(a&&typeof a==="object")?a[c]!==false:a!==false;}}
+  if($("hotFirstSort"))$("hotFirstSort").checked=CFG.hot_first_sort!==false;
+  syncHotFineBox();
   if($("catEthics"))$("catEthics").checked=CFG.catalog_ethics_enabled===true;
   if($("t4Enabled"))$("t4Enabled").checked=CFG.t4_library_enabled!==false;
   const t4=LIBS.find(x=>x.kind==="t4");
@@ -1589,6 +1612,7 @@ async function saveHotCfg(){
   const body={hot_library_enabled:$("hotEnabled").checked,
     hot_fine_categories:Object.fromEntries(["movie","tv","anime","variety"].map(c=>[c,!!($("hotFineCat-"+c)&&$("hotFineCat-"+c).checked)])),
     hot_fine_show_all:Object.fromEntries(["movie","tv","anime","variety"].map(c=>[c,!($("hotFineAll-"+c)&&!$("hotFineAll-"+c).checked)])),
+    hot_first_sort:!($("hotFirstSort")&&!$("hotFirstSort").checked),
     hot_refresh_interval:Math.max(1,Math.min(24,parseInt($("hotInterval").value)||6))*3600};
   const r=await jpost("/v/api/ext/config",body);
   if(r.code===0){Object.assign(CFG,body);
@@ -1597,7 +1621,9 @@ async function saveHotCfg(){
 }
 async function saveCatCfg(){
   const body={catalog_library_enabled:$("catEnabled").checked,
-    catalog_ethics_enabled:!!($("catEthics")&&$("catEthics").checked)};
+    catalog_ethics_enabled:!!($("catEthics")&&$("catEthics").checked),
+    catalog_fine_categories:Object.fromEntries(["movie","tv","anime","variety"].map(c=>[c,!($("catFineCat-"+c)&&!$("catFineCat-"+c).checked)])),
+    catalog_fine_show_all:Object.fromEntries(["movie","tv","anime","variety"].map(c=>[c,!($("catFineAll-"+c)&&!$("catFineAll-"+c).checked)]))};
   const r=await jpost("/v/api/ext/config",body);
   if(r.code===0){Object.assign(CFG,body);toast("海量四库设置已保存");
     await loadLibs();renderLibrary();}
@@ -2072,7 +2098,17 @@ async function probeRebind(btn){
   btn.disabled=false;
 }
 // custom: 分类设置是「显示热门四库」的子配置；「含全部」依赖同行「显示分类」
+function syncCatFineBox(){
+  const on=!!($("catEnabled")&&$("catEnabled").checked),box=$("catFineBox");
+  if(box)box.style.opacity=on?"1":".45";
+  for(const c of ["movie","tv","anime","variety"]){
+    const cat=$("catFineCat-"+c),all=$("catFineAll-"+c);
+    if(cat)cat.disabled=!on;
+    if(all){all.disabled=!on||!(cat&&cat.checked);if(all.parentElement)all.parentElement.style.opacity=all.disabled?".45":"1";}
+  }
+}
 function syncHotFineBox(){
+  syncCatFineBox();
   const on=!!($("hotEnabled")&&$("hotEnabled").checked),box=$("hotFineBox");
   if(box){box.style.opacity=on?"1":".45";}
   for(const c of ["movie","tv","anime","variety"]){
@@ -2083,7 +2119,7 @@ function syncHotFineBox(){
   }
 }
 document.addEventListener("DOMContentLoaded",()=>{
-  const ids=["hotEnabled"].concat(["movie","tv","anime","variety"].map(c=>"hotFineCat-"+c));
+  const ids=["hotEnabled","catEnabled"].concat(["movie","tv","anime","variety"].flatMap(c=>["hotFineCat-"+c,"catFineCat-"+c]));
   for(const id of ids){const el=$(id);if(el)el.addEventListener("change",syncHotFineBox);}
   syncHotFineBox();
 });

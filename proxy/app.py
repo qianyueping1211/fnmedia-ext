@@ -4467,8 +4467,12 @@ def _fine_category_cards(coarse: str, client, ancestor_guid: str = "",
 def _hot_category_cards(cat: str, client, lib_guid: str, lib_name: str) -> list[dict]:
     """custom: 热门库首页的视频分类目录卡（「全部」+ 有内容的分类），字段与上游分类卡一致。"""
     items = chart_cache.items(cat)
-    groups = ([{"key": "all", "title": "全部", "items": items}] if hot_fine_all_on(cat) else []) + \
-        chartmod.hot_categories(cat, items, _hot_cms_facets)
+    cats = chartmod.hot_categories(cat, items, _hot_cms_facets)
+    if hot_first_on():
+        # 热门度：榜单越靠前的片子权重越高（1/(名次+1)）之和，高的分类排前；同分保持原顺序
+        rank = {id(it): i for i, it in enumerate(items)}
+        cats.sort(key=lambda g: -sum(1.0 / (rank.get(id(it), 999) + 1) for it in g["items"]))
+    groups = ([{"key": "all", "title": "全部", "items": items}] if hot_fine_all_on(cat) else []) + cats
     cards = []
     for grp in groups:
         if not grp["items"]:
@@ -4508,6 +4512,51 @@ def hot_fine_all_on(cat: str) -> bool:
     if isinstance(v, dict):
         return bool(v.get(cat, True))
     return bool(v)
+
+
+def _cat_switch(key: str, cat: str, default: bool) -> bool:
+    v = config.get().get(key, default)
+    if isinstance(v, dict):
+        return bool(v.get(cat, default))
+    return bool(v)
+
+
+def catalog_fine_on(cat: str) -> bool:
+    """custom: 海量库首页是否陈列视频分类目录（分库，默认开＝上游行为）。"""
+    return _cat_switch("catalog_fine_categories", cat, True)
+
+
+def catalog_fine_all_on(cat: str) -> bool:
+    """custom: 海量库分类目录里是否陈列「全部资源」入口（分库，默认开）。"""
+    return _cat_switch("catalog_fine_show_all", cat, False)
+
+
+def hot_first_on() -> bool:
+    """custom: 分类目录与海量片库列表按热门资源优先排序（默认开）。"""
+    return bool(config.get().get("hot_first_sort", True))
+
+
+_HOT_TITLES: tuple[float, set] = (0.0, set())
+
+
+def _hot_titles() -> set:
+    """热门榜（四库）片名的归一化集合，60 秒复用；纯本地。"""
+    global _HOT_TITLES
+    now = time.monotonic()
+    if now - _HOT_TITLES[0] < 60 and _HOT_TITLES[1]:
+        return _HOT_TITLES[1]
+    names = set()
+    for cat, _t, _g in chartmod.CHART_CATEGORIES:
+        for it in chart_cache.items(cat):
+            n = _norm_title(it.get("title", ""))
+            if n:
+                names.add(n)
+    _HOT_TITLES = (now, names)
+    return names
+
+
+def _is_hot_brief(b: dict) -> bool:
+    return _norm_title((b or {}).get("title", "")) in _hot_titles()
 
 
 def _hot_cms_facets(item: dict):
@@ -6226,12 +6275,28 @@ async def _item_list_impl(request: Request, body: dict, aguid, client, parent):
         total = catalog.total(ccat)
         offset = max(0, min(offset, total))
         briefs = await catalog.get_window(ccat, offset, page_size)
+        if offset == 0 and hot_first_on():
+            # custom: 第一页时把已加载列表里的热门片稳定前移，之后翻页读同一顺序（不丢不重）
+            if catalog.promote_first(ccat, _is_hot_brief):
+                briefs = await catalog.get_window(ccat, offset, page_size)
         rows = _catalog_filter([_catalog_card(b, ccat) for b in briefs], body)
         rows = clientmod.normalize_cards(rows, client)
         if offset == 0 and not _fine and not _all:
             # 库根第一页顶部嵌套视频分类目录；分类路由未就绪（冷启动重建中）
             # 时自然为空，资源列表照常展示，绝不让库根/分类变空。
-            _fc_cards = _fine_category_cards(ccat, client, _fguid, mdb_name)
+            _fc_cards = _fine_category_cards(ccat, client, _fguid, mdb_name) \
+                if catalog_fine_on(ccat) else []
+            if _fc_cards and hot_first_on():
+                _hotn = {c["guid"]: catalog.hot_count(fine_lib_key(c["guid"]) or "", _is_hot_brief)
+                         for c in _fc_cards}
+                _fc_cards = sorted(_fc_cards, key=lambda c: -_hotn.get(c["guid"], 0))
+            if _fc_cards and catalog_fine_all_on(ccat):
+                _all_card = dict(_fc_cards[0])
+                _ag = fine_lib_guid("__all__:" + ccat)
+                _ps = catalog.cached_page_posters(ccat, 1)
+                _all_card.update(guid=_ag, title="全部资源", video_guid=video_guid(_ag),
+                                 poster=inj._poster(_ps[0]) if _ps else _all_card.get("poster", ""))
+                _fc_cards = [_all_card] + _fc_cards
             if _fc_cards:
                 # 一级目录纯分类：分类就绪后不再平铺未分类资源尾段。
                 rows = _fc_cards
@@ -17656,6 +17721,7 @@ async def ext_set_config(request: Request):
         "hot_library_enabled", "hot_library_title", "hot_limit",
         "hot_per_source", "hot_pages_per_source", "hot_refresh_interval",
         "hot_fine_categories", "hot_fine_show_all", "admin_lan_bypass",
+        "catalog_fine_categories", "catalog_fine_show_all", "hot_first_sort",
         "titles_cache_max_entries", "titles_cache_max_mb",
         "titles_flush_debounce",
         "catalog_library_enabled",
@@ -17686,6 +17752,13 @@ async def ext_set_config(request: Request):
         patch["hot_per_source"] = max(20, min(240, int(patch["hot_per_source"])))
     if "hot_pages_per_source" in patch:
         patch["hot_pages_per_source"] = max(1, min(10, int(patch["hot_pages_per_source"])))
+    for _ck in ("catalog_fine_categories", "catalog_fine_show_all"):
+        if _ck in patch:
+            _cv = patch[_ck]
+            patch[_ck] = ({c: bool(_cv.get(c, True)) for c in ("movie", "tv", "anime", "variety")}
+                          if isinstance(_cv, dict) else bool(_cv))
+    if "hot_first_sort" in patch:
+        patch["hot_first_sort"] = bool(patch["hot_first_sort"])
     if "admin_lan_bypass" in patch:
         patch["admin_lan_bypass"] = bool(patch["admin_lan_bypass"])
     if "hot_fine_show_all" in patch:

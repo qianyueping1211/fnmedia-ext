@@ -115,6 +115,11 @@ DEFAULTS = {
     "hot_fine_categories": False,
     # custom: 分类目录里是否陈列「全部」入口（bool 或 {movie,tv,anime,variety}），默认显示
     "hot_fine_show_all": True,
+    # custom: 海量四库首页视频分类目录 / 「全部资源」入口（分库，默认开＝上游行为）
+    "catalog_fine_categories": True,
+    "catalog_fine_show_all": False,
+    # custom: 分类目录与海量片库列表按热门资源优先排序
+    "hot_first_sort": True,
     # custom: 局域网内免登录管理（局域网来源 + 管理页专用请求头即可写；外网仍需管理员登录）
     "admin_lan_bypass": True,
     # —— 海报预热（按需，不做全量后台预热）——

@@ -935,6 +935,36 @@ class Catalog:
                         return b
         return None
 
+    def promote_first(self, cat: str, is_hot, scope: str = AGG_SCOPE) -> int:
+        """custom: 把已加载的密集列表里的热门条目稳定前移（只在列表第一页时调用，
+        之后翻页读同一份顺序，不丢不重）。返回前移后热门条目数。"""
+        with self._lock:
+            sk = self._scope_key(scope, cat)
+            dense = self._dense.get(sk) or []
+            if not dense:
+                return 0
+            hot, rest = [], []
+            for b in dense:
+                try:
+                    (hot if is_hot(b) else rest).append(b)
+                except Exception:  # noqa: BLE001
+                    rest.append(b)
+            if hot and dense[:len(hot)] != hot:
+                self._dense[sk] = hot + rest
+            return len(hot)
+
+    def hot_count(self, cat: str, is_hot, scope: str = AGG_SCOPE) -> int:
+        """custom: 已加载条目中热门的数量（纯本地，用于分类目录按热门度排序）。"""
+        with self._lock:
+            dense = list(self._dense.get(self._scope_key(scope, cat)) or [])
+        n = 0
+        for b in dense:
+            try:
+                n += 1 if is_hot(b) else 0
+            except Exception:  # noqa: BLE001
+                pass
+        return n
+
     def cached_page_posters(self, cat: str, n: int = 8,
                             scope: str = AGG_SCOPE) -> list[str]:
         """纯本地、零网络：从已缓存的首页/密集列表取海报，供媒体库卡片秒回。"""
