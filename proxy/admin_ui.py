@@ -775,10 +775,10 @@ pre.log{max-height:240px;overflow:auto;background:#211f1b;color:#e9e4dc;border-r
 
       <div class="card">
         <div class="card-title">选集查看（验证「只显示正片」）</div>
-        <div class="hint">输入片名，立即列出播放器里实际看到的每一集，以及被「只显示正片」过滤掉的条目。只读插件已有数据（热播榜 + 搜索/播放过的片子），不联网、不改任何设置。</div>
+        <div class="hint">输入片名，立即列出播放器里实际看到的每一集，以及被「只显示正片」过滤掉的条目。只读插件已有数据（热播榜 + 搜索/播放过的片子），不联网、不改任何设置。热播榜条目是从热播点进去时播放器用的数据。</div>
         <div class="row" style="margin-top:8px;gap:8px">
-          <input type="text" id="epsQ" placeholder="例如：以后会有期" style="flex:1" onkeydown="if(event.key==='Enter')runEps()">
-          <button class="small" id="epsBtn" onclick="runEps()">查看</button></div>
+          <input type="text" id="epsQ" placeholder="例如：以后会有期" style="flex:1" onkeydown="if(event.key==='Enter')runEps(false)">
+          <button class="small" id="epsBtn" onclick="runEps(false)">查看</button></div>
         <div id="epsBox" class="stack" style="margin-top:8px"></div>
       </div>
 
@@ -2088,15 +2088,17 @@ document.addEventListener("DOMContentLoaded",()=>{
   syncHotFineBox();
 });
 // custom: 选集查看
-async function runEps(){
+async function runEps(all){
   const q=($("epsQ").value||"").trim(),box=$("epsBox"),btn=$("epsBtn");
   if(!q){toast("请输入片名");return;}
   btn.disabled=true;box.innerHTML='<div class="muted sm">查询中…</div>';
   try{
-    const r=await jget("/v/api/ext/episodes?q="+encodeURIComponent(q));
+    const r=await jget("/v/api/ext/episodes?q="+encodeURIComponent(q)+(all?"&all=1":""));
     if(!r||r.code!==0){box.innerHTML='<div class="muted sm">'+esc((r&&r.msg)||"查询失败")+'</div>';return;}
     const items=r.data.items||[];
     if(!items.length){box.innerHTML='<div class="muted sm">没有找到「'+esc(q)+'」。只能查热播榜里的片子，或搜索/播放过的片子；可以换个更短的片名再试。</div>';return;}
+    const hid=r.data.hidden_search||0;
+    const tail=hid?'<div class="muted sm" style="margin-top:6px">另有 '+hid+' 条同名的「搜索入口」记录（从搜索结果点进去时使用，集数可能不同）。<a href="javascript:void 0" onclick="runEps(true)">显示</a></div>':'';
     box.innerHTML=items.map(it=>{
       const e=it.episodes;
       let h='<div class="subrow" style="display:block"><div><b>'+esc(it.title)+'</b> <span class="muted sm">'+esc(it.year||"")+' · '+esc(it.from)+'</span></div>';
@@ -2107,7 +2109,7 @@ async function runEps(){
         +e.rows.map((x,i)=>(i+1)+'. '+esc(x.title)+(x.lines>1?' <span class="muted">('+x.lines+'条线路)</span>':'')).join('<br>')+'</div>';
       const n=(e.dropped||[]).reduce((a,x)=>a+x.n,0);
       h+='<div class="sm" style="margin-top:4px">被过滤掉 '+n+' 条'+(n?'：<span class="muted">'+e.dropped.map(x=>esc(x.title)+(x.n>1?'×'+x.n:'')).join('、')+'</span>':'')+'</div>';
-      return h+'</div>';}).join("");
+      return h+'</div>';}).join("")+tail;
   }catch(e){box.innerHTML='<div class="muted sm">查询失败：'+esc(e.message||String(e))+'</div>';}
   finally{btn.disabled=false;}
 }

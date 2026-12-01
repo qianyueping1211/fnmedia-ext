@@ -6680,18 +6680,26 @@ async def ext_episodes(request: Request):
             out.append({"from": "热播榜·" + chartmod.chart_cat_title(cat), "guid": g,
                         "title": it.get("title", ""), "year": it.get("year", ""),
                         "episodes": _probe_episode_view(bound) if bound else None})
+    # 与已列出的热播条目同名同年的「搜索入口」记录默认折叠（避免把两个入口的数据混为一谈），
+    # ?all=1 时一并返回；其余（热播榜里没有的）照常列出。
+    show_all = request.query_params.get("all") == "1"
+    chart_ids = {(_norm_title(i["title"]), str(i.get("year") or "")) for i in out}
     with store._lock:
         cached = list(store._titles.values())
+    hidden = 0
     for b in cached:
         g = b.get("guid")
         if not g or g in seen or want not in _norm_title(b.get("title", "")):
             continue
         seen.add(g)
-        out.append({"from": "已缓存", "guid": g, "title": b.get("title", ""),
+        if not show_all and (_norm_title(b.get("title", "")), str(b.get("year") or "")) in chart_ids:
+            hidden += 1
+            continue
+        out.append({"from": "搜索入口", "guid": g, "title": b.get("title", ""),
                     "year": b.get("year", ""), "episodes": _probe_episode_view(b)})
         if len(out) >= 20:
             break
-    return {"code": 0, "data": {"q": q, "items": out}}
+    return {"code": 0, "data": {"q": q, "items": out, "hidden_search": hidden}}
 
 
 @app.post("/v/api/ext/probe/rebind")

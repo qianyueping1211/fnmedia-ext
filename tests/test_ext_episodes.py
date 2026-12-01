@@ -38,12 +38,32 @@ class EpisodesApiTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(app, "_chart_binding_matches", return_value=True):
             r = await app.ext_episodes(req("以后会有期"))
         items = r["data"]["items"]
-        self.assertEqual([i["from"][:3] for i in items], ["热播榜", "已缓存"])
+        self.assertEqual([i["from"][:3] for i in items], ["热播榜", "搜索入"])
         e = items[0]["episodes"]
         self.assertTrue(e["variety"])
         self.assertEqual([x["title"] for x in e["rows"]], ["第1期", "第2期"])
         self.assertEqual({x["title"] for x in e["dropped"]}, {"第1期加更", "花絮"})
         self.assertEqual([x["title"] for x in items[1]["episodes"]["rows"]], ["第1期"])
+
+    async def test_same_name_search_record_collapsed_by_default(self):
+        cg, sg = "c" * 32, "d" * 32
+        mk = lambda g, t: {"guid": g, "title": t, "year": "2026", "chart": {"cat": "variety"},
+                           "lines": {"x::m": [ep("第1期", 1)]}}
+        st = sm.Store()
+        st._titles = {cg: mk(cg, "地球超新鲜 第二季"), sg: mk(sg, "地球超新鲜第二季")}
+        st._rebuild_index()
+        item = {"guid": cg, "title": "地球超新鲜 第二季", "year": "2026", "cat": "variety"}
+        with patch.object(app, "store", st), patch.object(sm, "store", st), \
+                patch.object(app.chart_cache, "items", side_effect=lambda c: [item] if c == "variety" else []), \
+                patch.object(app, "_chart_binding_matches", return_value=True):
+            d = (await app.ext_episodes(req("地球超新鲜")))["data"]
+            self.assertEqual(([i["from"][:3] for i in d["items"]], d["hidden_search"]), (["热播榜"], 1))
+            import urllib.parse
+            rq = Request({"type": "http", "method": "GET", "path": "/v/api/ext/episodes",
+                          "query_string": urllib.parse.urlencode({"q": "地球超新鲜", "all": "1"}).encode(),
+                          "headers": [], "app": app.app})
+            d2 = (await app.ext_episodes(rq))["data"]
+            self.assertEqual(len(d2["items"]), 2)
 
     async def test_requires_query(self):
         self.assertEqual((await app.ext_episodes(req("")))["code"], 400)
