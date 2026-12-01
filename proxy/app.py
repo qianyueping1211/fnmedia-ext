@@ -86,6 +86,7 @@ from history import history
 import marks as marksmod
 from marks import marks
 import updater
+import doubanhot
 from store import (store, make_guid, media_guid, video_guid, is_online_guid,
                    season_guid, episode_guid, ep_media_guid, ep_video_guid)
 
@@ -2821,6 +2822,10 @@ async def lifespan(app: FastAPI):
     app.state.stop_update = asyncio.Event()
     app.state.update_task = asyncio.create_task(
         updater.periodic_loop(app.state.stop_update))
+    # custom: 豆瓣热度表（海量库热门优先排序依据），每天刷新一次、落盘缓存；
+    # 复用 stop_update 事件随服务退出；仅在开启「热门优先」且海量库开启时拉取。
+    app.state.douban_hot_task = asyncio.create_task(doubanhot.loop(
+        app.state.stop_update, enabled=lambda: hot_first_on() and catalog_enabled()))
 
     # 订阅按各自周期有界刷新：单次≤5、并发≤2、连续失败3次暂停；
     # 失败保留旧源，不在起播/搜索关键路径执行。
@@ -4574,8 +4579,17 @@ def _hot_titles() -> set:
     return names
 
 
+def _hot_score(b: dict) -> float:
+    """custom: 热门分 = 豆瓣热度表分值；在热门四库榜单上的再加一大截（排最前）。"""
+    t = (b or {}).get("title", "")
+    sc = doubanhot.score(t)
+    if _norm_title(t) in _hot_titles():
+        sc += 1000.0
+    return sc
+
+
 def _is_hot_brief(b: dict) -> bool:
-    return _norm_title((b or {}).get("title", "")) in _hot_titles()
+    return _hot_score(b) > 0
 
 
 def _hot_cms_facets(item: dict):
@@ -6363,7 +6377,7 @@ async def _item_list_impl(request: Request, body: dict, aguid, client, parent):
             briefs = await catalog.get_window(ccat, offset, page_size)
         if _dpred is None and offset == 0 and hot_first_on():
             # custom: 第一页时把已加载列表里的热门片稳定前移，之后翻页读同一顺序（不丢不重）
-            if catalog.promote_first(ccat, _is_hot_brief):
+            if catalog.promote_first(ccat, _hot_score):
                 briefs = await catalog.get_window(ccat, offset, page_size)
         rows = _catalog_filter([_catalog_card(b, ccat) for b in briefs], body)
         rows = clientmod.normalize_cards(rows, client)

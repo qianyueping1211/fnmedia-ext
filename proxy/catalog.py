@@ -980,9 +980,15 @@ class Catalog:
             hot, rest = [], []
             for b in dense:
                 try:
-                    (hot if is_hot(b) else rest).append(b)
+                    v = is_hot(b)
                 except Exception:  # noqa: BLE001
+                    v = 0
+                if v:
+                    hot.append((float(v) if not isinstance(v, bool) else 1.0, b))
+                else:
                     rest.append(b)
+            # 热门条目按分值从高到低（同分保持原顺序），其余保持资源站顺序
+            hot = [b for _v, b in sorted(hot, key=lambda x: -x[0])]
             if hot and dense[:len(hot)] != hot:
                 self._dense[sk] = hot + rest
             return len(hot)
