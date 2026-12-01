@@ -265,8 +265,40 @@ def fine_lib_guid(key: str) -> str:
     return CATALOG_FINE_PREFIX + key
 
 
-def fine_lib_key(guid: str) -> str | None:
+# custom: 在库首页选了「发行年份」再点分类时，飞牛网页不会把年份带进分类页。
+# 由插件把年份编进分类卡 guid（<分类guid>@y=2020s），进分类后自动带上该筛选。
+DECADE_SEP = "@y="
+
+
+def split_decade(guid: str) -> tuple[str, str]:
     g = str(guid or "")
+    if DECADE_SEP in g and (g.startswith(CATALOG_FINE_PREFIX) or g.startswith(HOT_CAT_PREFIX)):
+        base, _, dec = g.partition(DECADE_SEP)
+        return base, dec
+    return g, ""
+
+
+def with_decade(guid: str, decade: str) -> str:
+    return f"{split_decade(guid)[0]}{DECADE_SEP}{decade}" if decade else guid
+
+
+def decade_label(decade: str) -> str:
+    out = []
+    for v in str(decade or "").split(","):
+        v = v.strip()
+        if not v:
+            continue
+        if v.lower() == "recent":
+            out.append("今年")
+        elif re.match(r"^\d{4}s$", v):
+            out.append(v[:4] + "年代")
+        else:
+            out.append(v)
+    return "/".join(out)
+
+
+def fine_lib_key(guid: str) -> str | None:
+    g = split_decade(guid)[0]
     return g[len(CATALOG_FINE_PREFIX):] if g.startswith(CATALOG_FINE_PREFIX) else None
 
 
@@ -279,7 +311,7 @@ def hot_cat_guid(cat: str, key: str) -> str:
 
 
 def hot_cat_of(guid: str) -> tuple[str, str] | None:
-    g = str(guid or "")
+    g = split_decade(guid)[0]
     if not g.startswith(HOT_CAT_PREFIX):
         return None
     cat, _, key = g[len(HOT_CAT_PREFIX):].partition(":")
@@ -4723,6 +4755,39 @@ def _remember_catalog_brief(guid: str) -> dict | None:
 _DECADE_KEYS = ("decades", "decade", "years", "year")
 
 
+def _decade_raw(body: dict) -> str:
+    """筛选面板里选中的年代原值（逗号拼接），用于编进分类卡 guid。"""
+    tags = body.get("tags") if isinstance(body, dict) else None
+    if not isinstance(tags, dict):
+        return ""
+    for k in _DECADE_KEYS:
+        v = tags.get(k)
+        if isinstance(v, (list, tuple)):
+            v = ",".join(str(x) for x in v if x not in (None, ""))
+        if v:
+            return str(v)
+    return ""
+
+
+def _carry_decade_cards(cards: list[dict], body: dict) -> list[dict]:
+    """库首页带年份筛选时，分类卡 guid/标题带上年份，进分类后自动沿用。"""
+    dec = _decade_raw(body)
+    if not dec or _decade_pred(body) is None:
+        return cards
+    lab = decade_label(dec)
+    out = []
+    for c in cards:
+        c = dict(c)
+        g = with_decade(c.get("guid", ""), dec)
+        c["guid"] = g
+        if "video_guid" in c:
+            c["video_guid"] = video_guid(g)
+        if lab and c.get("title") and lab not in c["title"]:
+            c["title"] = f"{c['title']} · {lab}"
+        out.append(c)
+    return out
+
+
 def _decade_pred(body: dict):
     """custom: 解析筛选面板的「发行年份」（Recent=今年、2020s=2020 年代……）。
 
@@ -4736,7 +4801,7 @@ def _decade_pred(body: dict):
             if isinstance(v, (list, tuple)):
                 vals += [str(x) for x in v if x not in (None, "")]
             elif v not in (None, ""):
-                vals.append(str(v))
+                vals += [x for x in str(v).split(",") if x.strip()]
     for k in _DECADE_KEYS:
         v = body.get(k) if isinstance(body, dict) else None
         if isinstance(v, (list, tuple)):
@@ -6295,6 +6360,20 @@ async def item_list(request: Request):
 
 
 async def _item_list_impl(request: Request, body: dict, aguid, client, parent):
+    # custom: 分类卡 guid 里带的年份（库首页选了年份后点进分类）→ 还原成筛选参数
+    _dec = ""
+    for _g in (aguid, parent):
+        _b, _d = split_decade(_g)
+        if _d:
+            _dec = _dec or _d
+    if _dec:
+        aguid = split_decade(aguid)[0] if aguid else aguid
+        parent = split_decade(parent)[0] if parent else parent
+        if _decade_pred(body) is None:
+            body = dict(body)
+            _tags = dict(body.get("tags") or {}) if isinstance(body.get("tags"), dict) else {}
+            _tags["decade"] = _dec
+            body["tags"] = _tags
     # 子账号无权限 / 被隐藏的虚拟库：直接透传官方（官方不认识该 guid → 库不存在）
     if any(g and not _viewer_can_open_lib(request, g) for g in (aguid, parent)):
         return await forward_upstream(request)
@@ -6482,6 +6561,7 @@ async def _item_list_impl(request: Request, body: dict, aguid, client, parent):
                                  poster=inj._poster(_ps[0]) if _ps else _all_card.get("poster", ""))
                 _fc_cards = [_all_card] + _fc_cards
             if _fc_cards:
+                _fc_cards = _carry_decade_cards(_fc_cards, body)
                 # 一级目录纯分类：分类就绪后不再平铺未分类资源尾段。
                 rows = _fc_cards
                 total = len(_fc_cards)
@@ -6541,6 +6621,7 @@ async def _item_list_impl(request: Request, body: dict, aguid, client, parent):
     _hot_fc = _hot_category_cards(cat, client, _hg, mdb_name) \
         if (start == 0 and hot_fine_on(cat)) else []
     if _hot_fc:
+        _hot_fc = _carry_decade_cards(_hot_fc, body)
         # 一级目录只陈列分类目录（含全部资源入口），不再平铺未分类榜单尾段。
         out_rows = _hot_fc
     # 浏览海报墙不启动搜源/播放预热；仅显式详情或播放请求按需 join 本片任务。
@@ -7124,7 +7205,8 @@ async def item_detail(guid: str, request: Request):
         _hlib = CHART_LIB_GUIDS.get(_hcat, "")
         _n = len(_hot_category_items(_hcat, _hkey))
         data = inj._base_item(
-            guid=guid, type="Directory", title=chartmod.hot_category_title(_hcat, _hkey),
+            guid=guid, type="Directory", title=chartmod.hot_category_title(_hcat, _hkey)
+            + ((" · " + decade_label(split_decade(guid)[1])) if split_decade(guid)[1] else ""),
             can_play=0, number_of_episodes=_n, local_number_of_episodes=_n,
             ancestor_guid=_hlib, ancestor_name=chartmod.chart_cat_title(_hcat),
             ancestor_category=chartmod.chart_cat_mdb(_hcat),
@@ -7146,7 +7228,8 @@ async def item_detail(guid: str, request: Request):
         _libg = CATALOG_LIB_GUIDS.get(_coarse, "")
         data = inj._base_item(
             guid=guid, type="Directory",
-            title="全部资源" if _is_all else catalogmod.catalog.fine_title(_fk),
+            title=("全部资源" if _is_all else catalogmod.catalog.fine_title(_fk))
+            + ((" · " + decade_label(split_decade(guid)[1])) if split_decade(guid)[1] else ""),
             can_play=0, number_of_episodes=_n, local_number_of_episodes=_n,
             ancestor_guid=_libg, ancestor_name=catalogmod.catalog_title(_coarse),
             ancestor_category=catalogmod.catalog_mdb(_coarse),

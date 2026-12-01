@@ -59,3 +59,40 @@ class FilteredWindowTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CarryDecadeTests(unittest.TestCase):
+    def test_guid_roundtrip_and_cards(self):
+        g = app.with_decade(app.fine_lib_guid("国产剧"), "2020s")
+        self.assertEqual(app.fine_lib_key(g), "国产剧")
+        self.assertEqual(app.split_decade(g)[1], "2020s")
+        h = app.with_decade(app.hot_cat_guid("tv", "cn"), "Recent")
+        self.assertEqual(app.hot_cat_of(h), ("tv", "cn"))
+        cards = [{"guid": app.fine_lib_guid("国产剧"), "title": "国产剧", "video_guid": "x"}]
+        out = app._carry_decade_cards(cards, {"tags": {"decade": "2020s"}})
+        self.assertEqual(out[0]["title"], "国产剧 · 2020年代")
+        self.assertTrue(out[0]["guid"].endswith("@y=2020s"))
+        self.assertEqual(app._carry_decade_cards(cards, {"tags": {}}), cards)
+
+
+class CarryIntoListTests(unittest.IsolatedAsyncioTestCase):
+    async def test_category_list_uses_decade_from_guid(self):
+        from starlette.requests import Request
+        import client as clientmod
+        seen = {}
+
+        async def fw(cat, off, n, pred, **kw):
+            seen["pred"] = pred
+            return [], True
+        req = Request({"type": "http", "method": "POST", "path": "/v/api/v1/item/list",
+                       "query_string": b"", "headers": [], "app": app.app, "state": {}})
+        g = app.with_decade(app.fine_lib_guid("国产剧"), "2010s")
+        with patch.object(app, "catalog_enabled", return_value=True), \
+                patch.object(app, "_viewer_can_open_lib", return_value=True), \
+                patch.object(app.catalog, "available", return_value=True), \
+                patch.object(app.catalog, "routes_stale", return_value=False), \
+                patch.object(app.catalog, "total", return_value=10), \
+                patch.object(app.catalog, "get_filtered_window", side_effect=fw):
+            await app._item_list_impl(req, {"page_size": 20}, g, clientmod.Client(kind="web"), "")
+        self.assertTrue(seen["pred"]({"year": "2015"}))
+        self.assertFalse(seen["pred"]({"year": "2021"}))
