@@ -188,6 +188,22 @@ def _episode_coordinates(title: str, default_season: int = 1) -> tuple[int, int]
     return None
 
 
+_EP_DATE_RE = re.compile(r"(?<!\d)(20\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?!\d)")
+_EP_PART = {"上": 1, "中": 2, "下": 3}
+
+
+def _dated_episode_key(compact: str) -> str:
+    """custom: 「20261010第1期上」「第20261010期上」→ date:20261010:1；无日期或剧集名返回 ''。"""
+    if not compact or re.search(r"[集话]", compact):
+        return ""
+    m = _EP_DATE_RE.search(compact)
+    if not m:
+        return ""
+    part = re.search(r"期([上中下])|([上中下])(?:篇)?$", compact)
+    p = _EP_PART.get((part.group(1) or part.group(2)) if part else "", 0)
+    return f"date:{m.group(0)}:{p}"
+
+
 def episode_key(title: str, flag: str = "", play_id: str = "") -> str:
     # Preserve opaque playlist rows, but do not expose control/action entries as episodes.
     normalized = re.sub(r"\s+", "", title).casefold()
@@ -202,6 +218,14 @@ def episode_key(title: str, flag: str = "", play_id: str = "") -> str:
     if group in ("相关视频", "up主视频"):
         line_id = hashlib.sha256(flag.encode()).hexdigest()[:16]
         return f"season:0:related:{line_id}:{normalized}"
+
+    # custom: 按播出日期命名的综艺期数（「20261010第1期上」与「第20261010期上」是同一期）
+    # 用「日期+上/中/下」作身份跨资源站对齐；带「集/话」的剧集名不走此规则。键名按日期定宽，
+    # 排序即时间先后。
+    dated = _dated_episode_key(compact_label)
+    if dated:
+        season = _season_from_flag(flag)
+        return dated if season == 1 else f"season:{season}:{dated}"
 
     coordinates = _episode_coordinates(title, _season_from_flag(flag))
     if coordinates:

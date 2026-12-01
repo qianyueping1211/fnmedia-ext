@@ -1,0 +1,41 @@
+"""custom: 综艺按日期命名的期数跨资源站合并（「20261010第1期上」≡「第20261010期上」）。"""
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "proxy"))
+import store as sm  # noqa: E402
+import t4  # noqa: E402
+
+
+def ep(t, i):
+    return {"title": t, "url": f"https://x/{i}.m3u8", "direct": True}
+
+
+class DatedEpisodeTests(unittest.TestCase):
+    def test_two_naming_styles_merge_into_one_episode_list(self):
+        a = ["20261010第1期上", "20261011第1期下", "20261017第2期上", "20261018第2期下", "20261031第4期上"]
+        b = ["第20261010期上", "第20261011期下", "第20261017期上", "第20261018期下",
+             "第20261031期上", "第20261101期下"]
+        brief = {"guid": "v" * 32, "title": "现在就出发 第四季", "year": "2026", "chart": {"cat": "variety"},
+                 "lines": {"a::m3u8": [ep(t, i) for i, t in enumerate(a)],
+                           "b::m3u8": [ep(t, 100 + i) for i, t in enumerate(b)],
+                           "b::share": [ep(t, 200 + i) for i, t in enumerate(b)]}}
+        st = sm.Store()
+        rows = st._regular_rows(brief)
+        self.assertEqual(len(rows), 6)  # 5 期对齐 + b 独有的 1101 下
+        firsts = [sorted(r)[0] for r in rows]
+        self.assertEqual(len(rows[0]), 3)  # 同一期三条线路
+        titles = [next(iter(r.values()))["title"] for r in rows]
+        self.assertIn("1010", titles[0])
+        self.assertIn("1101", titles[-1])  # 按日期排序
+        self.assertTrue(all(firsts))
+
+    def test_drama_titles_unchanged(self):
+        self.assertEqual(t4.episode_key("第01集_20261010"), "episode:1")
+        self.assertEqual(t4.episode_key("第12集"), "episode:12")
+        self.assertEqual(t4.episode_key("第3期"), "episode:3")
+
+
+if __name__ == "__main__":
+    unittest.main()
