@@ -59,3 +59,24 @@ class SameDayTests(unittest.TestCase):
     def test_single_episode_day_unchanged(self):
         rows = list(t4.playlist_entries([ep("20261010第1期上", 1), ep("20261011第1期下", 2)], "x"))
         self.assertEqual([k for k, _ in rows], ["date:20261010:1", "date:20261011:3"])
+
+
+class PartlessMergeTests(unittest.TestCase):
+    def test_partless_day_merges_into_only_named_part(self):
+        a = ["20260829上", "20260830下", "20260627总宣"]
+        b = ["第20260829期", "第20260830期", "第20260827期"]
+        brief = {"guid": "z" * 32, "title": "地球超新鲜 第二季", "year": "2026", "chart": {"cat": "variety"},
+                 "lines": {"a::m": [ep(t, i) for i, t in enumerate(a)],
+                           "b::m": [ep(t, 10 + i) for i, t in enumerate(b)]}}
+        rows = sm.Store()._regular_rows(brief)
+        got = [sorted(e["title"] for e in r.values()) for r in rows]
+        self.assertIn(["20260829上", "第20260829期"], got)
+        self.assertIn(["20260830下", "第20260830期"], got)
+        self.assertIn(["第20260827期"], got)  # 那天没有带上下的正片，保留
+        self.assertEqual(len(rows), 4)
+
+    def test_day_with_both_parts_not_guessed(self):
+        brief = {"guid": "y" * 32, "title": "x", "chart": {"cat": "variety"},
+                 "lines": {"a::m": [ep("20261010第1期上", 1), ep("20261010第1期下", 2)],
+                           "b::m": [ep("第20261010期", 3)]}}
+        self.assertEqual(len(sm.Store()._regular_rows(brief)), 3)

@@ -87,6 +87,24 @@ def _variety_cfg() -> tuple[bool, tuple]:
     return on, _VARIETY_CFG[2]
 
 
+def _merge_partless_dates(rows: dict) -> None:
+    """custom: 「第20260829期」（没写上/下）与「20260829上」是同一期：某天只有一种上/中/下
+    时，把没写上下的那天并进去（已有该线路的不覆盖）。同日多种上下并存时不猜。"""
+    import re as _re
+    by_day: dict[str, set] = {}
+    for key in rows:
+        m = _re.fullmatch(r"((?:season:\d+:)?date:\d{8}):(\d)", key)
+        if m:
+            by_day.setdefault(m.group(1), set()).add(m.group(2))
+    for day, parts in by_day.items():
+        named = parts - {"0"}
+        if "0" not in parts or len(named) != 1:
+            continue
+        src, dst = f"{day}:0", f"{day}:{next(iter(named))}"
+        for ln, ep in rows.pop(src).items():
+            rows[dst].setdefault(ln, ep)
+
+
 def is_variety(brief: dict) -> bool:
     chart = brief.get("chart") if isinstance(brief.get("chart"), dict) else {}
     if chart.get("cat") == "variety":
@@ -267,6 +285,7 @@ class Store:
                 if singles and key.startswith("label:"):
                     key = "label:feature"
                 rows.setdefault(key, {})[ln] = ep
+        _merge_partless_dates(rows)
         return [per for key, per in sorted(rows.items(), key=lambda item: (
             t4.episode_season(item[0]), t4.episode_number(item[0]), item[0]))]
 
