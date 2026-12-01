@@ -126,6 +126,21 @@ document.addEventListener('scroll',scheduleScan,{capture:true,passive:true});
 window.addEventListener('popstate',scheduleScan);
 window.addEventListener('focus',()=>{signature='';scheduleScan()});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){signature='';scheduleScan()}});
+// custom: 列表页的海报网格自带滚动容器，标题/按钮区在容器外，鼠标停在海报以上滚轮无效。
+// 滚轮落在“无可滚祖先”的位置时，转给页面里最大的纵向滚动容器（仅纵向、不含 Ctrl 缩放）。
+function canScroll(el,dy){const cs=getComputedStyle(el);if(!/(auto|scroll|overlay)/.test(cs.overflowY))return false;
+ return dy>0?el.scrollTop+el.clientHeight<el.scrollHeight-1:el.scrollTop>0}
+function mainScroller(){let best=null,room=0;for(const el of document.querySelectorAll('div,main,section')){
+ if(el.clientHeight<200)continue;const r=el.scrollHeight-el.clientHeight;if(r<=room)continue;
+ const cs=getComputedStyle(el);if(!/(auto|scroll|overlay)/.test(cs.overflowY))continue;best=el;room=r}return best}
+window.addEventListener('wheel',e=>{
+ if(e.ctrlKey||e.defaultPrevented||Math.abs(e.deltaY)<=Math.abs(e.deltaX))return;
+ const se=document.scrollingElement;if(se&&se.scrollHeight>se.clientHeight+1)return;
+ for(let n=e.target;n&&n!==document.body&&n.nodeType===1;n=n.parentElement){if(canScroll(n,e.deltaY))return}
+ const m=mainScroller();if(!m||m.contains(e.target))return;
+ const b=m.getBoundingClientRect();if(e.clientX<b.left||e.clientX>b.right)return;
+ m.scrollBy({top:e.deltaMode===1?e.deltaY*40:e.deltaY,behavior:'auto'});
+},{passive:true});
 })();
 """
 STYLE=r"""

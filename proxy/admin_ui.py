@@ -1531,11 +1531,17 @@ function renderAcl(){
   box.innerHTML=(d.users||[]).map(u=>{
     const acl=u.acl,configured=Array.isArray(acl);
     const allow=configured?new Set(acl):null;
-    const checks=libs.map(L=>{
+    const box1=L=>{
       const on=allow?allow.has(L.key):true,dis=allow?"":"disabled";
       return `<label style="display:inline-flex;align-items:center;gap:4px;margin:2px 10px 2px 0;font-size:12px">
         <input type="checkbox" data-k="${L.key}" ${on?"checked":""} ${dis}/>${esc(L.title)}</label>`;
-    }).join("");
+    };
+    const grp=k=>String(k).startsWith("chart:")?"hot":String(k).startsWith("catalog:")?"cat":"other";
+    const row=(label,html)=>html?`<div style="display:flex;align-items:flex-start;gap:6px;margin:2px 0"><span class="sub" style="min-width:3.5em;padding-top:4px;font-size:12px">${label}</span><div>${html}</div></div>`:"";
+    const ethicsBox=d.ethics_enabled?`<label style="display:inline-flex;align-items:center;gap:4px;margin:2px 10px 2px 0;font-size:12px">
+          <input type="checkbox" data-k="__ethics__" ${(allow?allow.has("__ethics__"):!!u.is_admin)?"checked":""} ${configured?"":"disabled"}/>伦理片</label>`:"";
+    const checks=row("媒体库",libs.filter(L=>grp(L.key)==="hot").map(box1).join("")
+      +libs.filter(L=>grp(L.key)==="cat").map(box1).join(""));
     const onlineOn=allow?allow.has("__online__"):true;
     return `<div style="border:1px solid var(--line);border-radius:9px;padding:9px;margin:8px 0">
       <div style="display:flex;align-items:center;gap:10px;margin-bottom:4px;flex-wrap:wrap">
@@ -1543,10 +1549,8 @@ function renderAcl(){
         <label style="margin-left:auto;font-size:12px"><input type="checkbox" ${configured?"checked":""} onchange="toggleAclMode('${u.guid}',this)"/> 单独授权</label>
       </div>
       <div data-acl-libs="${u.guid}" ${configured?"":"style='opacity:.5'"}>
-        <label style="display:inline-flex;align-items:center;gap:4px;margin:2px 10px 2px 0;font-size:12px">
-          <input type="checkbox" data-k="__online__" ${onlineOn?"checked":""} ${configured?"":"disabled"}/>在线搜索/片源</label>
-        ${d.ethics_enabled?`<label style="display:inline-flex;align-items:center;gap:4px;margin:2px 10px 2px 0;font-size:12px">
-          <input type="checkbox" data-k="__ethics__" ${(allow?allow.has("__ethics__"):!!u.is_admin)?"checked":""} ${configured?"":"disabled"}/>伦理片</label>`:""}
+        ${row("功能",`<label style="display:inline-flex;align-items:center;gap:4px;margin:2px 10px 2px 0;font-size:12px">
+          <input type="checkbox" data-k="__online__" ${onlineOn?"checked":""} ${configured?"":"disabled"}/>在线搜索/片源</label>`+ethicsBox+libs.filter(L=>grp(L.key)==="other").map(box1).join(""))}
         ${checks}
       </div>
       <div class="btn-row" style="margin-top:6px">
