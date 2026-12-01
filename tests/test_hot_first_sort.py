@@ -68,6 +68,35 @@ class CatalogRootTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.root({"hot_first_sort": False}), ["国产剧", "欧美剧"])
 
 
+class ProgressiveTotalTests(unittest.IsolatedAsyncioTestCase):
+    async def page(self, offset, n_back, cfg=None):
+        async def window(cat, off, n):
+            return [{"guid": f"{off + i:032d}", "title": f"片{off + i}"} for i in range(n_back)]
+        c = dict(app.config.get(), **(cfg or {}))
+        body = {"offset": offset, "page_size": 22}
+        with patch.object(app.config, "get", return_value=c), \
+                patch.object(app, "catalog_enabled", return_value=True), \
+                patch.object(app, "_viewer_can_open_lib", return_value=True), \
+                patch.object(app.catalog, "available", return_value=True), \
+                patch.object(app.catalog, "routes_stale", return_value=False), \
+                patch.object(app.catalog, "total", return_value=5000), \
+                patch.object(app.catalog, "get_window", side_effect=window), \
+                patch.object(app.catalog, "promote_first", return_value=0), \
+                patch.object(app, "_catalog_card", side_effect=lambda b, cat: {"guid": b["guid"], "type": "TV", "title": b["title"]}), \
+                patch.object(app, "warm_catalog_briefs"):
+            r = await app._item_list_impl(req(), body, app.fine_lib_guid("纪录片"), clientmod.Client(kind="web"), "")
+        return json.loads(r.body)["data"]["total"]
+
+    async def test_total_grows_two_pages_ahead(self):
+        self.assertEqual(await self.page(0, 22), 66)
+        self.assertEqual(await self.page(44, 22), 110)
+        self.assertEqual(await self.page(88, 10), 120)
+        self.assertEqual(await self.page(98, 0), 98)
+
+    async def test_switch_off_reports_estimate(self):
+        self.assertEqual(await self.page(0, 22, {"catalog_progressive_total": False}), 5000)
+
+
 class HotCategoryOrderTests(unittest.TestCase):
     def test_hot_categories_sorted_by_rank_weight(self):
         items = [{"guid": str(i), "title": t, "subtitle": s, "tags": [], "cover": ""}

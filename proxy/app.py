@@ -4531,6 +4531,10 @@ def catalog_fine_all_on(cat: str) -> bool:
     return _cat_switch("catalog_fine_show_all", cat, False)
 
 
+def _catalog_progressive_on() -> bool:
+    return bool(config.get().get("catalog_progressive_total", True))
+
+
 def hot_first_on() -> bool:
     """custom: 分类目录与海量片库列表按热门资源优先排序（默认开）。"""
     return bool(config.get().get("hot_first_sort", True))
@@ -6281,6 +6285,7 @@ async def _item_list_impl(request: Request, body: dict, aguid, client, parent):
                 briefs = await catalog.get_window(ccat, offset, page_size)
         rows = _catalog_filter([_catalog_card(b, ccat) for b in briefs], body)
         rows = clientmod.normalize_cards(rows, client)
+        _is_cards = False
         if offset == 0 and not _fine and not _all:
             # 库根第一页顶部嵌套视频分类目录；分类路由未就绪（冷启动重建中）
             # 时自然为空，资源列表照常展示，绝不让库根/分类变空。
@@ -6301,6 +6306,18 @@ async def _item_list_impl(request: Request, body: dict, aguid, client, parent):
                 # 一级目录纯分类：分类就绪后不再平铺未分类资源尾段。
                 rows = _fc_cards
                 total = len(_fc_cards)
+                _is_cards = True
+        if not _is_cards and _catalog_progressive_on():
+            # custom: 分步加载——上报的总数只比已加载多两页；前端滚到底再请求下一页，
+            # 每次响应把总数往后推，直到真正翻完。
+            # 以本次请求位置为准（而非全局已缓存条数），保证每次只“往后看两页”。
+            _end = offset + len(briefs)
+            if not briefs:
+                total = min(total, offset)  # 真到末尾：报真实条数，前端自然停
+            elif len(briefs) < page_size:
+                total = min(total, _end + page_size)  # 可能是慢源抖动：再给一次机会
+            else:
+                total = min(total, _end + page_size * 2)
         if offset == 0:
             warm_catalog_briefs(briefs[:18])
         return JSONResponse({"code": 0, "msg": "", "data": {
@@ -17722,6 +17739,7 @@ async def ext_set_config(request: Request):
         "hot_per_source", "hot_pages_per_source", "hot_refresh_interval",
         "hot_fine_categories", "hot_fine_show_all", "admin_lan_bypass",
         "catalog_fine_categories", "catalog_fine_show_all", "hot_first_sort",
+        "catalog_progressive_total",
         "titles_cache_max_entries", "titles_cache_max_mb",
         "titles_flush_debounce",
         "catalog_library_enabled",
@@ -17759,6 +17777,8 @@ async def ext_set_config(request: Request):
                           if isinstance(_cv, dict) else bool(_cv))
     if "hot_first_sort" in patch:
         patch["hot_first_sort"] = bool(patch["hot_first_sort"])
+    if "catalog_progressive_total" in patch:
+        patch["catalog_progressive_total"] = bool(patch["catalog_progressive_total"])
     if "admin_lan_bypass" in patch:
         patch["admin_lan_bypass"] = bool(patch["admin_lan_bypass"])
     if "hot_fine_show_all" in patch:

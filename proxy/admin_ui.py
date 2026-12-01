@@ -484,6 +484,7 @@ pre.log{max-height:240px;overflow:auto;background:#211f1b;color:#e9e4dc;border-r
             <label><input type="checkbox" id="catFineAll-variety"/> 含「全部资源」</label>
           </div>
           <span class="sub muted sm">分类来自各资源站自带的分类（跨站合并同义名）；不勾选则进入后直接陈列资源列表。</span>
+          <label style="display:block;margin-top:8px"><input type="checkbox" id="catProgressive"/> 分步加载（滚到底再加载下一批，总数随之增长；关闭则一次显示约 5000 项总数）</label>
         </div>
         <label class="switch-row">
           <input type="checkbox" id="catEthics"/>
@@ -1582,6 +1583,7 @@ function renderLibrary(){
     const el=$("catFineCat-"+c);if(el)el.checked=(v&&typeof v==="object")?v[c]!==false:v!==false;
     const ea=$("catFineAll-"+c);if(ea)ea.checked=(a&&typeof a==="object")?a[c]!==false:a!==false;}}
   if($("hotFirstSort"))$("hotFirstSort").checked=CFG.hot_first_sort!==false;
+  if($("catProgressive"))$("catProgressive").checked=CFG.catalog_progressive_total!==false;
   syncHotFineBox();
   if($("catEthics"))$("catEthics").checked=CFG.catalog_ethics_enabled===true;
   if($("t4Enabled"))$("t4Enabled").checked=CFG.t4_library_enabled!==false;
@@ -1623,7 +1625,8 @@ async function saveCatCfg(){
   const body={catalog_library_enabled:$("catEnabled").checked,
     catalog_ethics_enabled:!!($("catEthics")&&$("catEthics").checked),
     catalog_fine_categories:Object.fromEntries(["movie","tv","anime","variety"].map(c=>[c,!($("catFineCat-"+c)&&!$("catFineCat-"+c).checked)])),
-    catalog_fine_show_all:Object.fromEntries(["movie","tv","anime","variety"].map(c=>[c,!($("catFineAll-"+c)&&!$("catFineAll-"+c).checked)]))};
+    catalog_fine_show_all:Object.fromEntries(["movie","tv","anime","variety"].map(c=>[c,!($("catFineAll-"+c)&&!$("catFineAll-"+c).checked)])),
+    catalog_progressive_total:!($("catProgressive")&&!$("catProgressive").checked)};
   const r=await jpost("/v/api/ext/config",body);
   if(r.code===0){Object.assign(CFG,body);toast("海量四库设置已保存");
     await loadLibs();renderLibrary();}

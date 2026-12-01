@@ -118,6 +118,9 @@ DEFAULTS = {
     # custom: 海量四库首页视频分类目录 / 「全部资源」入口（分库，默认开＝上游行为）
     "catalog_fine_categories": True,
     "catalog_fine_show_all": False,
+    # custom: 海量片库分步加载——total 只比已加载多两页，滚到底再逐步放大，
+    # 避免前端按 5000 项一次铺满占位、跳页深翻导致卡死。
+    "catalog_progressive_total": True,
     # custom: 分类目录与海量片库列表按热门资源优先排序
     "hot_first_sort": True,
     # custom: 局域网内免登录管理（局域网来源 + 管理页专用请求头即可写；外网仍需管理员登录）
