@@ -4493,6 +4493,15 @@ def _hot_category_cards(cat: str, client, lib_guid: str, lib_name: str) -> list[
     return clientmod.normalize_cards(cards, client)
 
 
+def hot_fine_on(cat: str) -> bool:
+    """custom: 该热门库是否在首页陈列分类目录。配置可为 bool（四库统一，旧格式）或
+    {"movie":bool,"tv":bool,"anime":bool,"variety":bool}。"""
+    v = config.get().get("hot_fine_categories", False)
+    if isinstance(v, dict):
+        return bool(v.get(cat))
+    return bool(v)
+
+
 def _hot_cms_facets(item: dict):
     """已绑定片源的榜单条目：用资源站的类型名/地区补充分类依据（只读 store，不联网）。"""
     b = store.get_title_by_guid(item.get("guid", "")) if item.get("guid") else None
@@ -6258,7 +6267,7 @@ async def _item_list_impl(request: Request, body: dict, aguid, client, parent):
     # custom: 热门库默认直接陈列榜单海报；hot_fine_categories 打开时陈列基于榜单条目
     # 自身（地区/类型）的分类目录。上游 1.4.1 用海量库分类，海量库关闭时点进恒为空。
     _hot_fc = _hot_category_cards(cat, client, _hg, mdb_name) \
-        if (start == 0 and config.get().get("hot_fine_categories", False)) else []
+        if (start == 0 and hot_fine_on(cat)) else []
     if _hot_fc:
         # 一级目录只陈列分类目录（含全部资源入口），不再平铺未分类榜单尾段。
         out_rows = _hot_fc
@@ -17575,7 +17584,12 @@ async def ext_set_config(request: Request):
     if "hot_pages_per_source" in patch:
         patch["hot_pages_per_source"] = max(1, min(10, int(patch["hot_pages_per_source"])))
     if "hot_fine_categories" in patch:
-        patch["hot_fine_categories"] = bool(patch["hot_fine_categories"])
+        _hv = patch["hot_fine_categories"]
+        if isinstance(_hv, dict):
+            patch["hot_fine_categories"] = {c: bool(_hv.get(c)) for c in
+                                            ("movie", "tv", "anime", "variety")}
+        else:
+            patch["hot_fine_categories"] = bool(_hv)
     if "hot_refresh_interval" in patch:
         patch["hot_refresh_interval"] = max(1 * 3600, min(24 * 3600,
                                                           int(patch["hot_refresh_interval"])))

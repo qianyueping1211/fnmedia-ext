@@ -61,6 +61,14 @@ class HotCategoryTests(unittest.IsolatedAsyncioTestCase):
         alls = await self.list_({"hot_fine_categories": True}, parent=app.hot_cat_guid("tv", "all"))
         self.assertEqual(alls["total"], 3)
 
+    async def test_per_library_switch(self):
+        on_tv = await self.list_({"hot_fine_categories": {"tv": True, "movie": False}})
+        self.assertEqual(on_tv["list"][0]["title"], "全部")
+        off_tv = await self.list_({"hot_fine_categories": {"tv": False, "movie": True}})
+        self.assertEqual(off_tv["list"][0]["title"], "国产甲")
+        legacy = await self.list_({"hot_fine_categories": True})
+        self.assertEqual(legacy["list"][0]["title"], "全部")
+
     async def test_category_detail_node_is_directory(self):
         g = app.hot_cat_guid("tv", "kr")
         with patch.object(app.chart_cache, "items", side_effect=lambda cat: list(TV)):
@@ -78,12 +86,13 @@ class HotLibSwitchUiTests(unittest.IsolatedAsyncioTestCase):
     def test_admin_page_has_switch(self):
         import admin_ui
         html = admin_ui.ADMIN_HTML
-        self.assertIn('id="hotFineCats"', html)
+        for c in ("movie", "tv", "anime", "variety"):
+            self.assertIn(f'id="hotFineCat-{c}"', html)
         self.assertIn("hot_fine_categories:", html)
         self.assertIn("与海量片库无关", html)
 
     async def test_config_api_accepts_switch_as_bool(self):
-        body = json.dumps({"hot_fine_categories": 1}).encode()
+        body = json.dumps({"hot_fine_categories": {"tv": 1, "movie": 0, "bogus": 1}}).encode()
 
         async def receive():
             return {"type": "http.request", "body": body, "more_body": False}
@@ -92,7 +101,8 @@ class HotLibSwitchUiTests(unittest.IsolatedAsyncioTestCase):
         saved = {}
         with patch.object(app.config, "save", side_effect=lambda p: saved.update(p)):
             await app.ext_set_config(rq)
-        self.assertIs(saved.get("hot_fine_categories"), True)
+        self.assertEqual(saved.get("hot_fine_categories"),
+                         {"movie": False, "tv": True, "anime": False, "variety": False})
 
 
 if __name__ == "__main__":

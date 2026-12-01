@@ -422,11 +422,16 @@ pre.log{max-height:240px;overflow:auto;background:#211f1b;color:#e9e4dc;border-r
           <span>在飞牛影视媒体库显示热门四库
             <span class="sub">热门电影 · 热门剧集 · 热门动漫 · 热门综艺（独立开关，不影响海量四库）</span></span>
         </label>
-        <label class="switch-row">
-          <input type="checkbox" id="hotFineCats"/>
-          <span>热门库首页显示视频分类目录
-            <span class="sub">打开后进入热门库先看到分类：电影按类型（动作片、喜剧片…），剧集按地区（国产剧、美剧、韩剧…），动漫/综艺按地区；第一个是「全部」。分类直接来自热门榜单，与海量片库无关；关闭则直接陈列榜单海报</span></span>
-        </label>
+        <div class="field">
+          <span>热门库首页显示视频分类目录（四库分别设置）</span>
+          <div class="row" style="gap:16px;flex-wrap:wrap;margin-top:6px">
+            <label><input type="checkbox" id="hotFineCat-movie"/> 热门电影</label>
+            <label><input type="checkbox" id="hotFineCat-tv"/> 热门剧集</label>
+            <label><input type="checkbox" id="hotFineCat-anime"/> 热门动漫</label>
+            <label><input type="checkbox" id="hotFineCat-variety"/> 热门综艺</label>
+          </div>
+          <span class="sub muted sm">勾选的库进入后先看到分类：电影按类型（动作片、喜剧片…），剧集按地区（国产剧、欧美剧、韩剧…），动漫/综艺按地区；第一个是「全部」。分类直接来自热门榜单，与海量片库无关；不勾选则直接陈列榜单海报。</span>
+        </div>
         <label class="field" style="max-width:240px">
           <span>榜单自动刷新间隔（小时，1–24）</span>
           <input type="number" id="hotInterval" min="1" max="24"/>
@@ -1527,7 +1532,8 @@ async function saveAclDefaults(){
 function renderLibrary(){
   if(!STATUS)return;
   $("hotEnabled").checked=CFG.hot_library_enabled!==false;
-  if($("hotFineCats"))$("hotFineCats").checked=!!CFG.hot_fine_categories;
+  {const v=CFG.hot_fine_categories;for(const c of ["movie","tv","anime","variety"]){const el=$("hotFineCat-"+c);
+    if(el)el.checked=(v&&typeof v==="object")?!!v[c]:!!v;}}
   if($("catEnabled"))$("catEnabled").checked=CFG.catalog_library_enabled!==false;
   if($("catEthics"))$("catEthics").checked=CFG.catalog_ethics_enabled===true;
   if($("t4Enabled"))$("t4Enabled").checked=CFG.t4_library_enabled!==false;
@@ -1556,7 +1562,7 @@ function fmtTs(ts){if(!ts)return"尚未刷新";const d=new Date(ts*1000),p=n=>St
   return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;}
 async function saveHotCfg(){
   const body={hot_library_enabled:$("hotEnabled").checked,
-    hot_fine_categories:!!($("hotFineCats")&&$("hotFineCats").checked),
+    hot_fine_categories:Object.fromEntries(["movie","tv","anime","variety"].map(c=>[c,!!($("hotFineCat-"+c)&&$("hotFineCat-"+c).checked)])),
     hot_refresh_interval:Math.max(1,Math.min(24,parseInt($("hotInterval").value)||6))*3600};
   const r=await jpost("/v/api/ext/config",body);
   if(r.code===0){Object.assign(CFG,body);
