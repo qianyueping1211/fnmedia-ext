@@ -46,3 +46,25 @@ class HotLibTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HotLibSwitchUiTests(unittest.IsolatedAsyncioTestCase):
+    def test_admin_page_has_switch_and_hint(self):
+        import admin_ui
+        html = admin_ui.ADMIN_HTML
+        self.assertIn('id="hotFineCats"', html)
+        self.assertIn('id="hotFineHint"', html)
+        self.assertIn("hot_fine_categories:", html)
+
+    async def test_config_api_accepts_switch_as_bool(self):
+        import json as _json
+        body = _json.dumps({"hot_fine_categories": 1}).encode()
+
+        async def receive():
+            return {"type": "http.request", "body": body, "more_body": False}
+        rq = Request({"type": "http", "method": "POST", "path": "/v/api/ext/config",
+                      "query_string": b"", "headers": [], "app": app.app}, receive)
+        saved = {}
+        with patch.object(app.config, "save", side_effect=lambda p: saved.update(p)):
+            await app.ext_set_config(rq)
+        self.assertIs(saved.get("hot_fine_categories"), True)

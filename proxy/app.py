@@ -17445,6 +17445,7 @@ async def ext_set_config(request: Request):
         "variety_main_only", "variety_extra_keywords",
         "hot_library_enabled", "hot_library_title", "hot_limit",
         "hot_per_source", "hot_pages_per_source", "hot_refresh_interval",
+        "hot_fine_categories",
         "titles_cache_max_entries", "titles_cache_max_mb",
         "titles_flush_debounce",
         "catalog_library_enabled",
@@ -17475,6 +17476,8 @@ async def ext_set_config(request: Request):
         patch["hot_per_source"] = max(20, min(240, int(patch["hot_per_source"])))
     if "hot_pages_per_source" in patch:
         patch["hot_pages_per_source"] = max(1, min(10, int(patch["hot_pages_per_source"])))
+    if "hot_fine_categories" in patch:
+        patch["hot_fine_categories"] = bool(patch["hot_fine_categories"])
     if "hot_refresh_interval" in patch:
         patch["hot_refresh_interval"] = max(1 * 3600, min(24 * 3600,
                                                           int(patch["hot_refresh_interval"])))

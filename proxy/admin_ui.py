@@ -422,6 +422,12 @@ pre.log{max-height:240px;overflow:auto;background:#211f1b;color:#e9e4dc;border-r
           <span>在飞牛影视媒体库显示热门四库
             <span class="sub">热门电影 · 热门剧集 · 热门动漫 · 热门综艺（独立开关，不影响海量四库）</span></span>
         </label>
+        <label class="switch-row">
+          <input type="checkbox" id="hotFineCats"/>
+          <span>热门库首页显示视频分类目录
+            <span class="sub">打开后进入热门剧集 / 电影等先看到动作片、欧美剧等分类，分类内容取自海量片库（需同时开启下方「海量片库」）；关闭则直接陈列榜单海报</span></span>
+        </label>
+        <div class="hint" id="hotFineHint" style="display:none;color:var(--warn,#b45309)">海量片库当前未开启，分类目录不会显示；请先在下方开启海量片库。</div>
         <label class="field" style="max-width:240px">
           <span>榜单自动刷新间隔（小时，1–24）</span>
           <input type="number" id="hotInterval" min="1" max="24"/>
@@ -1511,6 +1517,8 @@ async function saveAclDefaults(){
 function renderLibrary(){
   if(!STATUS)return;
   $("hotEnabled").checked=CFG.hot_library_enabled!==false;
+  if($("hotFineCats"))$("hotFineCats").checked=!!CFG.hot_fine_categories;
+  if($("hotFineHint"))$("hotFineHint").style.display=(CFG.hot_fine_categories&&CFG.catalog_library_enabled===false)?"block":"none";
   if($("catEnabled"))$("catEnabled").checked=CFG.catalog_library_enabled!==false;
   if($("catEthics"))$("catEthics").checked=CFG.catalog_ethics_enabled===true;
   if($("t4Enabled"))$("t4Enabled").checked=CFG.t4_library_enabled!==false;
@@ -1539,15 +1547,20 @@ function fmtTs(ts){if(!ts)return"尚未刷新";const d=new Date(ts*1000),p=n=>St
   return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;}
 async function saveHotCfg(){
   const body={hot_library_enabled:$("hotEnabled").checked,
+    hot_fine_categories:!!($("hotFineCats")&&$("hotFineCats").checked),
     hot_refresh_interval:Math.max(1,Math.min(24,parseInt($("hotInterval").value)||6))*3600};
   const r=await jpost("/v/api/ext/config",body);
-  if(r.code===0){Object.assign(CFG,body);toast("热门设置已保存");await loadLibs();renderLibrary();}else toast(r.msg||"保存失败","fail");
+  if(r.code===0){Object.assign(CFG,body);
+    toast(body.hot_fine_categories&&CFG.catalog_library_enabled===false?"已保存；海量片库未开启，分类目录暂不显示":"热门设置已保存");
+    await loadLibs();renderLibrary();}else toast(r.msg||"保存失败","fail");
 }
 async function saveCatCfg(){
   const body={catalog_library_enabled:$("catEnabled").checked,
     catalog_ethics_enabled:!!($("catEthics")&&$("catEthics").checked)};
   const r=await jpost("/v/api/ext/config",body);
-  if(r.code===0){Object.assign(CFG,body);toast("海量四库设置已保存");await loadLibs();renderLibrary();}
+  if(r.code===0){Object.assign(CFG,body);toast("海量四库设置已保存");
+    if($("hotFineHint"))$("hotFineHint").style.display=(CFG.hot_fine_categories&&CFG.catalog_library_enabled===false)?"block":"none";
+    await loadLibs();renderLibrary();}
   else toast(r.msg||"保存失败","fail");
 }
 async function saveT4Cfg(){
