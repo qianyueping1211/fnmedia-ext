@@ -56,3 +56,24 @@ class AdminAclTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class VirtualDirPlayInfoTests(unittest.IsolatedAsyncioTestCase):
+    async def test_category_play_info_is_local_not_upstream(self):
+        import json
+        from starlette.requests import Request
+        guid = app.fine_lib_guid("伦理片")
+        scope = {"type": "http", "method": "POST", "path": "/v/api/v1/play/info",
+                 "query_string": b"", "headers": [], "app": app.app, "state": {}}
+        req = Request(scope)
+        req._body = json.dumps({"item_guid": guid}).encode()
+
+        async def boom(*a, **k):
+            raise AssertionError("不应透传官方后端")
+        with patch.object(app, "forward_upstream", side_effect=boom):
+            r = await app.play_info(req)
+        d = json.loads(r.body)
+        self.assertEqual(d["code"], 0)
+        self.assertEqual(d["data"]["item"]["can_play"], 0)
+        self.assertTrue(app._is_virtual_dir_guid(app.CATALOG_LIB_GUIDS["movie"]))
+        self.assertFalse(app._is_virtual_dir_guid("76e733d89156d5e78e70556924fcdc8c"))

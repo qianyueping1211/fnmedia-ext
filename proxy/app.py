@@ -8449,6 +8449,33 @@ def _vod_play_info(guid: str, client, request: Request = None) -> JSONResponse |
                          clientmod.normalize_detail(info, client)})
 
 
+def _is_virtual_dir_guid(guid: str) -> bool:
+    if not guid or not isinstance(guid, str):
+        return False
+    try:
+        return bool(fine_lib_key(guid) or hot_cat_of(guid)
+                    or guid in CATALOG_GUID_CAT or guid in CHART_GUID_CAT
+                    or is_hot_guid(guid))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+async def _virtual_dir_play_info(guid: str, request: Request) -> JSONResponse:
+    item = {}
+    try:
+        r = await item_detail(guid, request)
+        item = (json.loads(r.body) or {}).get("data") or {}
+    except Exception:  # noqa: BLE001
+        item = {}
+    if not item:
+        item = {"guid": guid, "type": "Directory", "title": "", "can_play": 0}
+    item = dict(item, can_play=0, play_error="")
+    return JSONResponse({"code": 0, "msg": "", "data": {
+        "guid": "", "item": item, "media_guid": "", "video_guid": "",
+        "audio_guid": "", "subtitle_guid": "", "ts": 0, "type": item.get("type", "Directory"),
+        "direct_link_audio_index": -1}}, headers={"Cache-Control": "no-store"})
+
+
 @app.post("/v/api/v1/play/info")
 async def play_info(request: Request):
     import json
@@ -8462,6 +8489,10 @@ async def play_info(request: Request):
         _fd = _vod_folder_play_info(guid, client)
         if _fd is not None:
             return _fd
+    if _is_virtual_dir_guid(guid):
+        # custom: 分类目录 / 虚拟库根不是可播条目；透传官方后端会回「不存在」，
+        # Web 播放页返回到分类页时会弹出该提示。本地回一个不可播的目录占位。
+        return await _virtual_dir_play_info(guid, request)
     native=await _try_local_playback(guid,request,options=body)
     _log_play_shape("play/info", guid, body, request, origin="local" if native is not None else "online")
     if native is not None:
