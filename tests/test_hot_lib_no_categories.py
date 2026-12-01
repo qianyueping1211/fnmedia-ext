@@ -1,4 +1,5 @@
-"""custom: 热播库根直接陈列榜单海报，不插入取自海量库的视频分类目录。"""
+"""custom: 热门库视频分类——默认直接陈列榜单；开关打开时按榜单条目自身（地区/类型）分类，
+与海量片库无关。"""
 import json
 import sys
 import unittest
@@ -9,56 +10,80 @@ from starlette.requests import Request
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "proxy"))
 import app  # noqa: E402
+import charts  # noqa: E402
 import client as clientmod  # noqa: E402
 
-CARD = {"guid": "c" * 32, "type": "TV", "title": "热播剧"}
-FC = [{"guid": "fine", "type": "Directory", "title": "欧美剧"}]
+TV = [
+    {"guid": "a" * 32, "title": "国产甲", "year": "2026", "cat": "tv", "cover": "https://i/1.jpg",
+     "subtitle": "2026 / 中国大陆 / 剧情 爱情 / 导演 / 主演", "tags": ["国产剧"]},
+    {"guid": "b" * 32, "title": "美剧乙", "year": "2026", "cat": "tv", "cover": "https://i/2.jpg",
+     "subtitle": "2026 / 美国 / 剧情 悬疑", "tags": []},
+    {"guid": "c" * 32, "title": "韩剧丙", "year": "2026", "cat": "tv", "cover": "https://i/3.jpg",
+     "subtitle": "", "tags": ["韩剧"]},
+]
+LIB = app.CHART_LIB_GUIDS["tv"]
 
 
-def req():
-    return Request({"type": "http", "method": "POST", "path": "/v/api/v1/item/list",
+def req(path="/v/api/v1/item/list"):
+    return Request({"type": "http", "method": "POST", "path": path,
                     "query_string": b"", "headers": [], "app": app.app, "state": {}})
 
 
-class HotLibTests(unittest.IsolatedAsyncioTestCase):
-    async def run_list(self, cfg_extra, catalog_on=True):
+class HotCategoryTests(unittest.IsolatedAsyncioTestCase):
+    async def list_(self, cfg_extra, aguid=LIB, parent="", catalog_on=False):
         cfg = dict(app.config.get(), **cfg_extra)
-        guid = app.HOT_LIB_GUIDS.get("tv") or next(iter(app.CHART_GUID_CAT))
         with patch.object(app.config, "get", return_value=cfg), \
                 patch.object(app, "charts_enabled", return_value=True), \
                 patch.object(app, "catalog_enabled", return_value=catalog_on), \
                 patch.object(app, "_viewer_can_open_lib", return_value=True), \
                 patch.object(app.chart_cache, "stale", return_value=False), \
-                patch.object(app, "_chart_rows_all", return_value=[dict(CARD)]), \
-                patch.object(app, "_fine_category_cards", return_value=list(FC)):
-            r = await app._item_list_impl(req(), {}, guid, clientmod.Client(kind="web"), "")
-        return json.loads(r.body)["data"]["list"]
+                patch.object(app.chart_cache, "items", side_effect=lambda cat: list(TV) if cat == "tv" else []), \
+                patch.object(app, "chart_card", side_effect=lambda it: {"guid": it["guid"], "type": "TV", "title": it["title"]}):
+            r = await app._item_list_impl(req(), {"parent_guid": parent} if parent else {},
+                                          aguid, clientmod.Client(kind="web"), parent)
+        return json.loads(r.body)["data"]
 
-    async def test_hot_root_lists_chart_posters_by_default(self):
-        rows = await self.run_list({})
-        self.assertEqual([r["title"] for r in rows], ["热播剧"])
+    async def test_default_lists_chart_posters(self):
+        d = await self.list_({})
+        self.assertEqual([r["title"] for r in d["list"]], ["国产甲", "美剧乙", "韩剧丙"])
 
-    async def test_switch_restores_upstream_categories_only_when_catalog_on(self):
-        self.assertEqual([r["title"] for r in await self.run_list({"hot_fine_categories": True})], ["欧美剧"])
-        self.assertEqual([r["title"] for r in await self.run_list({"hot_fine_categories": True}, catalog_on=False)],
-                         ["热播剧"])
+    async def test_switch_shows_chart_based_categories_without_catalog(self):
+        d = await self.list_({"hot_fine_categories": True}, catalog_on=False)
+        self.assertEqual([r["title"] for r in d["list"]], ["全部", "国产剧", "欧美剧", "韩剧"])
+        self.assertTrue(all(r["type"] == "Directory" for r in d["list"]))
+        guid = d["list"][2]["guid"]
+        self.assertEqual(app.hot_cat_of(guid), ("tv", "west"))
+        # 点进分类（parent_guid=分类）与（ancestor=分类）两种客户端形态都能列出内容
+        inside = await self.list_({"hot_fine_categories": True}, aguid=LIB, parent=guid)
+        self.assertEqual([r["title"] for r in inside["list"]], ["美剧乙"])
+        inside2 = await self.list_({"hot_fine_categories": True}, aguid=guid)
+        self.assertEqual([r["title"] for r in inside2["list"]], ["美剧乙"])
+        alls = await self.list_({"hot_fine_categories": True}, parent=app.hot_cat_guid("tv", "all"))
+        self.assertEqual(alls["total"], 3)
 
+    async def test_category_detail_node_is_directory(self):
+        g = app.hot_cat_guid("tv", "kr")
+        with patch.object(app.chart_cache, "items", side_effect=lambda cat: list(TV)):
+            r = await app.item_detail(g, Request({"type": "http", "method": "GET", "path": f"/v/api/v1/item/{g}",
+                                                  "query_string": b"", "headers": [], "app": app.app}))
+        data = json.loads(r.body)["data"]
+        self.assertEqual((data["type"], data["title"], data["number_of_episodes"]), ("Directory", "韩剧", 1))
 
-if __name__ == "__main__":
-    unittest.main()
+    def test_facets_parse_douban_subtitle(self):
+        r, g, t = charts.chart_facets(TV[1])
+        self.assertEqual((r, g), ({"美国"}, {"剧情", "悬疑"}))
 
 
 class HotLibSwitchUiTests(unittest.IsolatedAsyncioTestCase):
-    def test_admin_page_has_switch_and_hint(self):
+    def test_admin_page_has_switch(self):
         import admin_ui
         html = admin_ui.ADMIN_HTML
         self.assertIn('id="hotFineCats"', html)
-        self.assertIn('id="hotFineHint"', html)
         self.assertIn("hot_fine_categories:", html)
+        self.assertIn("与海量片库无关", html)
 
     async def test_config_api_accepts_switch_as_bool(self):
-        import json as _json
-        body = _json.dumps({"hot_fine_categories": 1}).encode()
+        body = json.dumps({"hot_fine_categories": 1}).encode()
 
         async def receive():
             return {"type": "http.request", "body": body, "more_body": False}
@@ -68,3 +93,15 @@ class HotLibSwitchUiTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(app.config, "save", side_effect=lambda p: saved.update(p)):
             await app.ext_set_config(rq)
         self.assertIs(saved.get("hot_fine_categories"), True)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class CmsFacetTests(unittest.TestCase):
+    def test_bound_cms_type_fills_missing_douban_subtitle(self):
+        item = {"guid": "d" * 32, "title": "动作丁", "subtitle": "", "tags": ["热门"]}
+        cats = charts.hot_categories("movie", [item], lambda it: charts.cms_facets("动作片", "美国"))
+        self.assertEqual([c["title"] for c in cats], ["动作片", "欧美电影"])
+        self.assertEqual(charts.cms_facets("国产剧", "大陆"), ({"中国大陆"}, set()))

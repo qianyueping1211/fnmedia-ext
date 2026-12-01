@@ -268,6 +268,22 @@ def fine_lib_key(guid: str) -> str | None:
     g = str(guid or "")
     return g[len(CATALOG_FINE_PREFIX):] if g.startswith(CATALOG_FINE_PREFIX) else None
 
+
+# custom: 热门库视频分类目录 guid（分类完全基于榜单条目，见 charts.hot_categories）。
+HOT_CAT_PREFIX = "fnmedia-hot-cat:"
+
+
+def hot_cat_guid(cat: str, key: str) -> str:
+    return f"{HOT_CAT_PREFIX}{cat}:{key}"
+
+
+def hot_cat_of(guid: str) -> tuple[str, str] | None:
+    g = str(guid or "")
+    if not g.startswith(HOT_CAT_PREFIX):
+        return None
+    cat, _, key = g[len(HOT_CAT_PREFIX):].partition(":")
+    return (cat, key) if cat and key else None
+
 # —— 单源独立媒体库：每个启用 standalone 的源生成一张库卡片 ——
 _STANDALONE_PREFIX = "fnmedia-standalone:"
 
@@ -4448,6 +4464,53 @@ def _fine_category_cards(coarse: str, client, ancestor_guid: str = "",
     return clientmod.normalize_cards(cards, client)
 
 
+def _hot_category_cards(cat: str, client, lib_guid: str, lib_name: str) -> list[dict]:
+    """custom: 热门库首页的视频分类目录卡（「全部」+ 有内容的分类），字段与上游分类卡一致。"""
+    items = chart_cache.items(cat)
+    groups = [{"key": "all", "title": "全部", "items": items}] + \
+        chartmod.hot_categories(cat, items, _hot_cms_facets)
+    cards = []
+    for grp in groups:
+        if not grp["items"]:
+            continue
+        g = hot_cat_guid(cat, grp["key"])
+        cover = next((it.get("cover") for it in grp["items"] if it.get("cover")), "")
+        row = inj._base_item(
+            guid=g, type="Directory", title=grp["title"], parent_guid=lib_guid,
+            parent_title=lib_name, tv_title=lib_name, can_play=0, play_error="")
+        row["poster"] = inj._poster(cover) if cover else ""
+        row["ancestor_guid"] = lib_guid
+        row["ancestor_name"] = lib_name
+        row["ancestor_category"] = chartmod.chart_cat_mdb(cat)
+        row["play_item_guid"] = ""
+        row["status"] = "在线"
+        row["runtime"] = 0
+        row["video_guid"] = video_guid(g)
+        row["parent_guid"] = ""
+        row["path"] = ""
+        row["number_of_episodes"] = len(grp["items"])
+        cards.append(row)
+    return clientmod.normalize_cards(cards, client)
+
+
+def _hot_cms_facets(item: dict):
+    """已绑定片源的榜单条目：用资源站的类型名/地区补充分类依据（只读 store，不联网）。"""
+    b = store.get_title_by_guid(item.get("guid", "")) if item.get("guid") else None
+    if not b or not _chart_binding_matches(item["guid"], b):
+        return (), ()
+    return chartmod.cms_facets(b.get("type_name", ""), b.get("area", ""))
+
+
+def _hot_category_items(cat: str, key: str) -> list[dict]:
+    items = chart_cache.items(cat)
+    if key == "all":
+        return items
+    for grp in chartmod.hot_categories(cat, items, _hot_cms_facets):
+        if grp["key"] == key:
+            return grp["items"]
+    return []
+
+
 def _catalog_card(brief: dict, cat: str) -> dict:
     row = inj.search_item(brief)
     title = (brief.get("title") or "").strip()
@@ -6091,6 +6154,25 @@ async def _item_list_impl(request: Request, body: dict, aguid, client, parent):
             "mdb_name": lib_name, "mdb_category": "Mix", "top_dir": "",
             "dir": "", "total": total, "list": rows, "jump_list": None}})
 
+    # —— custom: 热门库视频分类目录（基于榜单条目） ——
+    _hc = hot_cat_of(parent) or hot_cat_of(aguid)
+    if _hc:
+        _hcat, _hkey = _hc
+        _hlib = CHART_LIB_GUIDS.get(_hcat, "")
+        if (_hlib and not _viewer_can_open_lib(request, _hlib)) or not charts_enabled():
+            return JSONResponse({"code": 0, "msg": "", "data": {
+                "mdb_name": chartmod.hot_category_title(_hcat, _hkey),
+                "mdb_category": chartmod.chart_cat_mdb(_hcat), "top_dir": "",
+                "dir": "", "total": 0, "list": [], "jump_list": None}})
+        _hrows = [_apply_marks(chart_card(it)) for it in _hot_category_items(_hcat, _hkey)]
+        _ps, _st, _en = _page_args(body, len(_hrows))
+        return JSONResponse({"code": 0, "msg": "", "data": {
+            "mdb_name": chartmod.hot_category_title(_hcat, _hkey),
+            "mdb_category": chartmod.chart_cat_mdb(_hcat), "top_dir": "",
+            "dir": "", "total": len(_hrows),
+            "list": clientmod.normalize_cards(_hrows[_st:_en], client),
+            "jump_list": None}})
+
     # —— 海量分类片库：按资源站分类深翻，前端无限滚动逐页请求 ——
     # App/TV 目录导航可能只带 parent_guid：两者任一命中库 guid 即进入本分支。
     _fguid = aguid or parent
@@ -6173,11 +6255,10 @@ async def _item_list_impl(request: Request, body: dict, aguid, client, parent):
     page_size, start, end = _page_args(body, len(all_rows))
     out_rows = all_rows[start:end]
     out_rows = clientmod.normalize_cards(out_rows, client)
-    # custom: 热播库保持“直接陈列榜单海报”。上游 1.4.1 在热播库根插入的视频分类取自海量库
-    # （非榜单），且海量库关闭时点进分类恒为空；需要时可用 hot_fine_categories 打开。
-    _hot_fc = _fine_category_cards(cat, client, _hg, mdb_name) \
-        if (start == 0 and catalog_enabled()
-            and config.get().get("hot_fine_categories", False)) else []
+    # custom: 热门库默认直接陈列榜单海报；hot_fine_categories 打开时陈列基于榜单条目
+    # 自身（地区/类型）的分类目录。上游 1.4.1 用海量库分类，海量库关闭时点进恒为空。
+    _hot_fc = _hot_category_cards(cat, client, _hg, mdb_name) \
+        if (start == 0 and config.get().get("hot_fine_categories", False)) else []
     if _hot_fc:
         # 一级目录只陈列分类目录（含全部资源入口），不再平铺未分类榜单尾段。
         out_rows = _hot_fc
@@ -6713,6 +6794,23 @@ async def item_detail(guid: str, request: Request):
         return JSONResponse({"code": 0, "msg": "", "data": data})
     # TVBox 加固源专区库根节点
     # 小雅分类库：库根节点 + 影片详情
+    # custom: 热门库分类目录根节点
+    _hc = hot_cat_of(guid)
+    if _hc:
+        _hcat, _hkey = _hc
+        _hlib = CHART_LIB_GUIDS.get(_hcat, "")
+        _n = len(_hot_category_items(_hcat, _hkey))
+        data = inj._base_item(
+            guid=guid, type="Directory", title=chartmod.hot_category_title(_hcat, _hkey),
+            can_play=0, number_of_episodes=_n, local_number_of_episodes=_n,
+            ancestor_guid=_hlib, ancestor_name=chartmod.chart_cat_title(_hcat),
+            ancestor_category=chartmod.chart_cat_mdb(_hcat),
+            parent_guid=_hlib, parent_title=chartmod.chart_cat_title(_hcat),
+            poster="", logic_type=0)
+        data["play_item_guid"] = ""
+        data["play_error"] = ""
+        return JSONResponse({"code": 0, "msg": "",
+                             "data": clientmod.normalize_detail(data, client)})
     # 库内分类目录 / 「全部资源」入口的根节点（App 进入目录会请求 item/<guid>）。
     _fk = fine_lib_key(guid)
     if _fk:
