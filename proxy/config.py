@@ -113,6 +113,8 @@ DEFAULTS = {
     "hot_refresh_interval": 6 * 3600,
     # custom: 热播库根是否插入（取自海量库的）视频分类目录；默认关，热播库直接陈列榜单
     "hot_fine_categories": False,
+    # custom: 局域网内免登录管理（局域网来源 + 管理页专用请求头即可写；外网仍需管理员登录）
+    "admin_lan_bypass": True,
     # —— 海报预热（按需，不做全量后台预热）——
     # 仅在用户实际浏览海报/搜索列表时由 schedule_prewarm_title 触发轻量探活，
     # 不做无界后台拉取，避免抢占事件循环与连接池拖慢海报墙和媒体库。

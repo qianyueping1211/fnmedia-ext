@@ -352,6 +352,16 @@ pre.log{max-height:240px;overflow:auto;background:#211f1b;color:#e9e4dc;border-r
         </label>
       </div>
 
+      <div class="card" id="lanAdminCard">
+        <div class="card-title">局域网内免登录管理</div>
+        <p class="card-sub">开启后，在家里局域网内（如手机 App 里打开的管理台）无需登录飞牛影视管理员账号即可修改设置、更新插件；外网访问仍需管理员登录。注意：同一局域网内的任何设备都能修改插件设置。</p>
+        <label class="switch-row">
+          <input type="checkbox" id="lanAdminEnabled" onchange="toggleLanAdmin(this)"/>
+          <span>局域网内免登录管理
+            <span class="sub" id="lanAdminHint">正在检测当前来源…</span></span>
+        </label>
+      </div>
+
       <div class="overview-grid">
         <div class="card diagnostic">
           <div class="card-head">
@@ -961,7 +971,7 @@ function adminNeedLogin(retry){
     if(n>80&&_adminPoll){clearInterval(_adminPoll);_adminPoll=null;toast("登录等待超时，请重试","fail");}
   },1500);
 }
-async function jpost(p,b,headers){const r=await fetch(p,{method:"POST",headers:{"Content-Type":"application/json",...(headers||{})},
+async function jpost(p,b,headers){const r=await fetch(p,{method:"POST",headers:{"Content-Type":"application/json","x-fnmedia-admin":"1",...(headers||{})},
   body:JSON.stringify(b||{})});const j=await r.json();
   if(j&&j.code===403&&String(j.msg||"").includes("管理员")){
     adminNeedLogin(()=>jpost(p,b,headers).then(x=>{
@@ -2051,6 +2061,24 @@ async function probeRebind(btn){
   }catch(e){btn.textContent="重新绑定失败";}
   btn.disabled=false;
 }
+// custom: 局域网内免登录管理
+async function loadLanAdmin(){
+  try{const w=await (await fetch("/v/api/ext/whoami")).json();const d=(w&&w.data)||{};
+    const el=$("lanAdminEnabled"),h=$("lanAdminHint");if(!el)return;
+    el.checked=!!d.lan_bypass;
+    if(h)h.textContent="当前识别到的来源 IP："+(d.client_ip||"未知")+"（"+(d.lan?"局域网":"非局域网，开启后对本设备也不生效")+"）"
+      +(d.known?(d.is_admin?" · 已登录管理员":" · 已登录非管理员"):" · 未登录飞牛影视");
+  }catch(e){}
+}
+async function toggleLanAdmin(el){
+  const on=el.checked;
+  if(on&&!confirm("开启后，同一局域网内的任何设备都能修改插件设置、触发更新。外网访问仍需管理员登录。\n\n确定开启？")){el.checked=false;return;}
+  const r=await jpost("/v/api/ext/config",{admin_lan_bypass:on});
+  if(r&&r.code===0){CFG.admin_lan_bypass=on;toast(on?"已开启局域网内免登录管理":"已关闭局域网内免登录管理");}
+  else{el.checked=!on;if(!(r&&r.code===403))toast((r&&r.msg)||"保存失败","fail");}
+  loadLanAdmin();
+}
+document.addEventListener("DOMContentLoaded",()=>{try{loadLanAdmin();}catch(e){}});
 async function runProbe(){
   const q=(document.getElementById("probeQ").value||"").trim(),box=document.getElementById("probeBox"),btn=document.getElementById("probeBtn");
   if(!q){toast("请输入片名");return;}

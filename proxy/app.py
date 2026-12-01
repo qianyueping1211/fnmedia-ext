@@ -16969,7 +16969,11 @@ async def ext_whoami(request: Request):
         "ua": request.headers.get("user-agent", ""),
         "known": bool(u.get("known")),
         "is_admin": bool(u.get("is_admin")),
-        "name": str(u.get("name") or u.get("username") or "")}}
+        "name": str(u.get("name") or u.get("username") or ""),
+        # custom: 局域网免登录管理自检
+        "client_ip": _admin_client_ip(request),
+        "lan": _admin_ip_is_lan(_admin_client_ip(request)),
+        "lan_bypass": bool(config.get().get("admin_lan_bypass", True))}}
 
 
 @app.get("/v/api/ext/live")
@@ -17225,11 +17229,50 @@ def _status_config_dto(cfg: dict) -> dict:
     return out
 
 
+def _admin_client_ip(request: Request) -> str:
+    """custom: 来源 IP。只信网关写入的值：x-real-ip，否则 x-forwarded-for 的最后一跳
+    （首项可被客户端伪造）；都没有时用直连地址。"""
+    ip = (request.headers.get("x-real-ip") or "").strip()
+    if not ip:
+        xff = [p.strip() for p in (request.headers.get("x-forwarded-for") or "").split(",") if p.strip()]
+        ip = xff[-1] if xff else ""
+    if not ip and request.client:
+        ip = request.client.host or ""
+    return ip
+
+
+def _admin_ip_is_lan(ip: str) -> bool:
+    import ipaddress
+    try:
+        a = ipaddress.ip_address(str(ip or "").split("%", 1)[0])
+    except ValueError:
+        return False
+    if getattr(a, "ipv4_mapped", None):
+        a = a.ipv4_mapped
+    return bool(a.is_private or a.is_loopback or a.is_link_local) and not a.is_unspecified
+
+
+def _admin_lan_bypass(request: Request) -> bool:
+    """custom（用户选择）：「局域网内免登录管理」开启时，局域网来源 + 管理页专用请求头即放行。
+    默认开启（用户：管理页只在飞牛内访问、无外网入口）；外网来源仍须管理员登录；
+    专用头挡住跨站网页伪造请求（CSRF）。"""
+    if not config.get().get("admin_lan_bypass", True):
+        return False
+    if request.headers.get("x-fnmedia-admin") != "1":
+        return False
+    return _admin_ip_is_lan(_admin_client_ip(request))
+
+
 def _admin_write_allowed(request: Request) -> bool:
     """自定义头只是CSRF信号，真正鉴权只信官方账号库的管理员身份。"""
     try:
         user = fnusers.resolve(request)
-        return bool(user.get("known") and user.get("is_admin"))
+        if user.get("known") and user.get("is_admin"):
+            return True
+    except Exception:
+        pass
+    try:
+        return _admin_lan_bypass(request)
     except Exception:
         return False
 
@@ -17560,7 +17603,7 @@ async def ext_set_config(request: Request):
         "variety_main_only", "variety_extra_keywords",
         "hot_library_enabled", "hot_library_title", "hot_limit",
         "hot_per_source", "hot_pages_per_source", "hot_refresh_interval",
-        "hot_fine_categories", "hot_fine_show_all",
+        "hot_fine_categories", "hot_fine_show_all", "admin_lan_bypass",
         "titles_cache_max_entries", "titles_cache_max_mb",
         "titles_flush_debounce",
         "catalog_library_enabled",
@@ -17591,6 +17634,8 @@ async def ext_set_config(request: Request):
         patch["hot_per_source"] = max(20, min(240, int(patch["hot_per_source"])))
     if "hot_pages_per_source" in patch:
         patch["hot_pages_per_source"] = max(1, min(10, int(patch["hot_pages_per_source"])))
+    if "admin_lan_bypass" in patch:
+        patch["admin_lan_bypass"] = bool(patch["admin_lan_bypass"])
     if "hot_fine_show_all" in patch:
         _av = patch["hot_fine_show_all"]
         patch["hot_fine_show_all"] = ({c: bool(_av.get(c, True)) for c in
