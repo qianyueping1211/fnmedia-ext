@@ -12,7 +12,7 @@ import app  # noqa: E402
 import catalog as catmod  # noqa: E402
 import client as clientmod  # noqa: E402
 
-LIB = app.CATALOG_LIB_GUIDS["tv"]
+LIB = app.CATALOG_LIB_GUIDS["movie"]
 
 
 def req():
@@ -36,8 +36,8 @@ class PromoteTests(unittest.TestCase):
 class CatalogRootTests(unittest.IsolatedAsyncioTestCase):
     async def root(self, cfg):
         cards = [{"guid": app.fine_lib_guid(k), "type": "Directory", "title": t, "poster": ""}
-                 for k, t in (("国产剧", "国产剧"), ("欧美剧", "欧美剧"))]
-        hotn = {"国产剧": 1, "欧美剧": 5}
+                 for k, t in (("动作片", "动作片"), ("喜剧片", "喜剧片"))]
+        hotn = {"动作片": 1, "喜剧片": 5}
         briefs = [{"guid": "x" * 32, "title": "资源甲"}]
 
         async def window(cat, off, n):
@@ -60,12 +60,12 @@ class CatalogRootTests(unittest.IsolatedAsyncioTestCase):
         return [x["title"] for x in json.loads(r.body)["data"]["list"]]
 
     async def test_default_categories_by_hotness_without_all_card(self):
-        self.assertEqual(await self.root({}), ["欧美剧", "国产剧"])
-        self.assertEqual(await self.root({"catalog_fine_show_all": {"tv": True}}), ["全部资源", "欧美剧", "国产剧"])
+        self.assertEqual(await self.root({}), ["喜剧片", "动作片"])
+        self.assertEqual(await self.root({"catalog_fine_show_all": {"movie": True}}), ["全部资源", "喜剧片", "动作片"])
 
     async def test_switches(self):
-        self.assertEqual(await self.root({"catalog_fine_categories": {"tv": False}}), ["资源甲"])
-        self.assertEqual(await self.root({"hot_first_sort": False}), ["国产剧", "欧美剧"])
+        self.assertEqual(await self.root({"catalog_fine_categories": {"movie": False}}), ["资源甲"])
+        self.assertEqual(await self.root({"hot_first_sort": False}), ["动作片", "喜剧片"])
 
 
 class ProgressiveTotalTests(unittest.IsolatedAsyncioTestCase):
@@ -100,15 +100,15 @@ class ProgressiveTotalTests(unittest.IsolatedAsyncioTestCase):
 class HotCategoryOrderTests(unittest.TestCase):
     def test_hot_categories_sorted_by_rank_weight(self):
         items = [{"guid": str(i), "title": t, "subtitle": s, "tags": [], "cover": ""}
-                 for i, (t, s) in enumerate([("美1", "2026 / 美国 / 剧情"), ("国1", "2026 / 中国大陆 / 剧情"),
-                                             ("国2", "2026 / 中国大陆 / 剧情")])]
+                 for i, (t, s) in enumerate([("泰1", "2026 / 泰国 / 剧情"), ("港1", "2026 / 中国香港 / 剧情"),
+                                             ("港2", "2026 / 中国香港 / 剧情")])]
         cfg = dict(app.config.get(), hot_fine_show_all=False)
         with patch.object(app.config, "get", return_value=cfg), \
                 patch.object(app.chart_cache, "items", return_value=items), \
                 patch.object(app, "_hot_cms_facets", return_value=((), ())):
             titles = [c["title"] for c in app._hot_category_cards("tv", clientmod.Client(kind="web"), "lib", "热门剧集")]
-        # 美剧：1/1=1.0；国产剧：1/2+1/3≈0.83 → 欧美剧在前
-        self.assertEqual(titles, ["欧美剧", "国产剧"])
+        # 其他地区：1/1=1.0；港台剧：1/2+1/3≈0.83 → 其他地区在前（均非置顶分类）
+        self.assertEqual(titles, ["其他地区", "港台剧"])
 
 
 if __name__ == "__main__":

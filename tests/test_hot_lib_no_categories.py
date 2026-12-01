@@ -49,9 +49,9 @@ class HotCategoryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_switch_shows_chart_based_categories_without_catalog(self):
         d = await self.list_({"hot_fine_categories": True}, catalog_on=False)
-        self.assertEqual([r["title"] for r in d["list"]], ["全部", "国产剧", "欧美剧", "韩剧"])
+        self.assertEqual([r["title"] for r in d["list"]], ["全部", "国产剧", "韩剧", "欧美剧"])
         self.assertTrue(all(r["type"] == "Directory" for r in d["list"]))
-        guid = d["list"][2]["guid"]
+        guid = d["list"][3]["guid"]
         self.assertEqual(app.hot_cat_of(guid), ("tv", "west"))
         # 点进分类（parent_guid=分类）与（ancestor=分类）两种客户端形态都能列出内容
         inside = await self.list_({"hot_fine_categories": True}, aguid=LIB, parent=guid)
@@ -71,7 +71,7 @@ class HotCategoryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_all_entry_switch(self):
         d = await self.list_({"hot_fine_categories": {"tv": True}, "hot_fine_show_all": {"tv": False}})
-        self.assertEqual([r["title"] for r in d["list"]], ["国产剧", "欧美剧", "韩剧"])
+        self.assertEqual([r["title"] for r in d["list"]], ["国产剧", "韩剧", "欧美剧"])
         d2 = await self.list_({"hot_fine_categories": {"tv": True}, "hot_fine_show_all": {"movie": False}})
         self.assertEqual(d2["list"][0]["title"], "全部")
 

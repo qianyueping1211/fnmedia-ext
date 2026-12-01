@@ -40,3 +40,11 @@ class DoubanHotTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TvPinnedTests(unittest.TestCase):
+    def test_pinned_order(self):
+        names = ["港剧", "日本剧", "欧美剧", "泰剧", "韩国剧", "国产剧"]
+        got = sorted(names, key=app._tv_pin_rank)
+        self.assertEqual(got[:4], ["国产剧", "韩国剧", "欧美剧", "日本剧"])
+        self.assertEqual(app._tv_pin_rank("", "west"), 2)

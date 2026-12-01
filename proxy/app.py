@@ -4484,6 +4484,23 @@ def _fine_category_cards(coarse: str, client, ancestor_guid: str = "",
     return clientmod.normalize_cards(cards, client)
 
 
+# custom: 剧集分类固定置顶顺序：国产、韩剧、欧美、日剧，其余再按热门度/原顺序。
+_TV_PINNED = (
+    ("国产", "大陆", "内地", "华语剧", "cn"),
+    ("韩", "kr"),
+    ("欧美", "美剧", "英剧", "west"),
+    ("日剧", "日本剧", "日本电视剧", "jp"),
+)
+
+
+def _tv_pin_rank(title: str, key: str = "") -> int:
+    t = str(title or "")
+    for i, words in enumerate(_TV_PINNED):
+        if (key and key in words) or any(w in t for w in words if not w.isascii()):
+            return i
+    return len(_TV_PINNED)
+
+
 def _hot_category_cards(cat: str, client, lib_guid: str, lib_name: str) -> list[dict]:
     """custom: 热门库首页的视频分类目录卡（「全部」+ 有内容的分类），字段与上游分类卡一致。"""
     items = chart_cache.items(cat)
@@ -4492,6 +4509,8 @@ def _hot_category_cards(cat: str, client, lib_guid: str, lib_name: str) -> list[
         # 热门度：榜单越靠前的片子权重越高（1/(名次+1)）之和，高的分类排前；同分保持原顺序
         rank = {id(it): i for i, it in enumerate(items)}
         cats.sort(key=lambda g: -sum(1.0 / (rank.get(id(it), 999) + 1) for it in g["items"]))
+    if cat == "tv":
+        cats.sort(key=lambda g: _tv_pin_rank(g.get("title", ""), g.get("key", "")))
     groups = ([{"key": "all", "title": "全部", "items": items}] if hot_fine_all_on(cat) else []) + cats
     cards = []
     for grp in groups:
@@ -6395,6 +6414,8 @@ async def _item_list_impl(request: Request, body: dict, aguid, client, parent):
                 _hotn = {c["guid"]: catalog.hot_count(fine_lib_key(c["guid"]) or "", _is_hot_brief)
                          for c in _fc_cards}
                 _fc_cards = sorted(_fc_cards, key=lambda c: -_hotn.get(c["guid"], 0))
+            if _fc_cards and ccat == "tv":
+                _fc_cards = sorted(_fc_cards, key=lambda c: _tv_pin_rank(c.get("title", "")))
             if _fc_cards and catalog_fine_all_on(ccat):
                 _all_card = dict(_fc_cards[0])
                 _ag = fine_lib_guid("__all__:" + ccat)
