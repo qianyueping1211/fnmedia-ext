@@ -552,6 +552,29 @@ def _live_root() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
+def ensure_exec_bits(root: Path | None = None) -> list[str]:
+    """custom: 启动自愈——给飞牛 cmd 脚本与 deploy/*.sh 补上可执行位。
+
+    应用中心靠执行 packaging/fpk/cmd/main 判断运行状态；该文件是 644 时返回
+    126 Permission denied，服务明明在跑却显示「启用」。返回修复过的文件名。
+    """
+    import stat
+    root = root or _live_root()
+    fixed = []
+    for pattern in ("packaging/fpk/cmd/*", "deploy/*.sh"):
+        for f in root.glob(pattern):
+            try:
+                if not f.is_file():
+                    continue
+                mode = f.stat().st_mode
+                if mode & 0o111 != 0o111:
+                    f.chmod(mode | 0o755)
+                    fixed.append(str(f.relative_to(root)))
+            except Exception:  # noqa: BLE001
+                continue
+    return fixed
+
+
 def _write_upgrade_script(pkg: Path, target_version: str) -> Path:
     """生成独立热替换脚本。由 systemd-run 瞬态单元以 root 执行。"""
     root = _live_root()
@@ -618,6 +641,9 @@ fi
 # 恢复运行态（state / 本地资产 / local.json）
 [ -f "$BK" ] && tar xzf "$BK" -C "$ROOT" || true
 [ -f /tmp/fnmedia-update/localjson-backup.tar.gz ] && tar xzf /tmp/fnmedia-update/localjson-backup.tar.gz -C "$ROOT" || true
+# custom: 包内（git/zip）脚本可能丢失可执行位；飞牛应用中心直接执行 cmd/main
+# 查询状态，缺 x 位会返回 126，被误判为「未启动」（显示「启用」按钮）。
+chmod 755 "$ROOT"/packaging/fpk/cmd/* "$ROOT"/deploy/*.sh 2>/dev/null || true
 # 仅清理字节码缓存（不碰任何数据文件）
 find "$ROOT/proxy" -name '__pycache__' -type d -prune -exec rm -rf {{}} + 2>/dev/null || true
 echo "[upd] code replaced; installed VERSION=$(cat "$ROOT/VERSION" 2>/dev/null)"

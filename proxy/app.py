@@ -2682,6 +2682,13 @@ async def lifespan(app: FastAPI):
         chart_cache.load()
     except Exception as exc:  # noqa: BLE001
         _log.warning("chart cache load on startup failed: %s", exc)
+    # custom: 给飞牛应用中心状态脚本补可执行位（缺 x 位会显示「启用」误判未启动）
+    try:
+        _fixed = updater.ensure_exec_bits()
+        if _fixed:
+            _log.warning("fixed missing exec bits: %s", ",".join(_fixed))
+    except Exception as exc:  # noqa: BLE001
+        _log.warning("exec bit self-heal failed: %r", exc)
     # 启动孤儿清扫：重启后内存表为空，宽限外的 .mkv 必然是孤儿。
     try:
         _relay_sweep_all(set())
