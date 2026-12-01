@@ -861,7 +861,7 @@ pre.log{max-height:240px;overflow:auto;background:#211f1b;color:#e9e4dc;border-r
 <div id="adminLoginBanner" style="display:none;position:fixed;top:0;left:0;right:0;z-index:99;
   background:#7a2e12;color:#ffe8d6;padding:10px 16px;align-items:center;gap:12px;justify-content:center;
   font-size:14px;box-shadow:0 2px 8px rgba(0,0,0,.4)">
-  <span>本浏览器尚未登录飞牛影视（同域），管理操作被拒绝（403）。请先登录后自动重试。</span>
+  <span id="adminLoginText">本浏览器尚未登录飞牛影视（同域），管理操作被拒绝（403）。请先登录后自动重试。</span>
   <button onclick="openMediaLogin()" style="background:#ffb27a;color:#3a1608;border:0;border-radius:6px;
     padding:6px 14px;font-weight:700;cursor:pointer">登录飞牛影视</button>
 </div>
@@ -925,9 +925,15 @@ function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,c=>({"&":"&amp;","
 async function jget(p,headers){const r=await fetch(p,{headers:headers||{}});if(!r.ok)throw new Error(p+" "+r.status);return r.json();}
 let _adminRetry=null,_adminPoll=null;
 function openMediaLogin(){window.open("/v/","fnmedia_login");}
+function adminInApp(){return /com\.trim\.media|trimemedia|fnmedia|com\.trim\./i.test(navigator.userAgent||"")&&!/Safari\/|Chrome\/|Firefox\//.test(navigator.userAgent||"");}
 function adminNeedLogin(retry){
   _adminRetry=retry||_adminRetry;
   const b=$("adminLoginBanner");if(b)b.style.display="flex";
+  // custom: App 内嵌页不带飞牛网页登录凭证，无法在这里登录，明确提示改用浏览器
+  const t=$("adminLoginText");
+  if(t)t.textContent=adminInApp()
+    ?"App 内打开的管理台没有飞牛影视网页登录凭证，修改操作被拒绝（403）。请用电脑或手机浏览器打开 "+location.origin+"/v/ 登录飞牛影视后，再访问 "+location.origin+"/v/online-admin 操作。"
+    :"本浏览器尚未登录飞牛影视（同域），管理操作被拒绝（403）。点右侧按钮登录，登录后自动重试。";
   if(_adminPoll)return;
   let n=0;
   _adminPoll=setInterval(async()=>{
@@ -1128,6 +1134,11 @@ document.addEventListener("DOMContentLoaded",()=>{
         headers:{"Content-Type":"application/json","x-fnmedia-admin":"1"},
         body:JSON.stringify({confirm:true})});
       const r=await rr.json();
+      if(r&&r.code===403&&String(r.msg||"").includes("管理员")){
+        // custom: 与上游 jpost 一致——提示登录，登录恢复后自动重试
+        btn.disabled=false;btn.textContent="立即更新";
+        adminNeedLogin(()=>btn.click());return;
+      }
       if(r.code!==0){alert(r.msg||"更新启动失败");btn.disabled=false;loadUpdate(true);return;}
       UPD_LAST_STATUS="downloading";UPD_FAILS=0;
       pollUpdate();
@@ -2517,7 +2528,7 @@ async function init(){
   safe(startLivePoll);
 }
 $("liveClear").addEventListener("click",async e=>{e.preventDefault();
-  try{await fetch("/v/api/ext/live/clear",{method:"POST"});await loadLive();toast("已清空实时记录");}catch(_){}});
+  try{const r=await jpost("/v/api/ext/live/clear",{});if(r&&r.code===403)return;await loadLive();toast("已清空实时记录");}catch(_){}});
 $("liveCopy").addEventListener("click",e=>{e.preventDefault();copyDiagnosis();});
 $("kwAdd").addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();addKw();}});
 $("kw").addEventListener("input",()=>{clearTimeout(window._t);window._t=setTimeout(loadOnline,250);});
