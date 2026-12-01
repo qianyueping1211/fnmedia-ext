@@ -515,11 +515,13 @@ class Catalog:
                     continue  # 扩展授权源只进独立库，绝不进聚合细分类
                 for cl in classes:
                     ccat = cl.get("cat")
+                    _is_eth = False
                     if ccat not in CATS:
                         # 伦理片仅在管理台开关打开时进一级目录（归电影大类展示）。
                         if ccat != "ethics" or not _ethics_on():
                             continue
                         ccat = "movie"
+                        _is_eth = True
                     fk = fine_key(cl.get("type_name"))
                     # 父级大类名（电影/连续剧/综艺/动漫）不是子分类，跳过，
                     # 否则库内会出现「电影」套「电影」的自指目录卡。
@@ -530,6 +532,8 @@ class Catalog:
                         fk, {"title": cl["type_name"], "cat": ccat,
                              "sources": set()})
                     meta["sources"].add(sid)
+                    if _is_eth:
+                        meta["ethics"] = True
                     rs = fine.setdefault(fk, [])
                     tid = str(cl["type_id"])
                     if any(r["source_id"] == sid and str(r["type_id"]) == tid
@@ -668,10 +672,17 @@ class Catalog:
                 if not self._routes.get(self._scope_key(AGG_SCOPE, fk)):
                     continue
                 out.append({"key": fk, "title": m["title"], "cat": m["cat"],
+                            "ethics": bool(m.get("ethics")) or "伦理" in fk or "伦理" in str(m.get("title") or ""),
                             "sources": m["sources"], "total": self.total(fk)})
             order = {c: i for i, c in enumerate(CATS)}
             out.sort(key=lambda d: (order.get(d["cat"], 9), -d["total"]))
             return out
+
+    def is_ethics(self, key: str) -> bool:
+        """custom: 该细分类是否伦理片（按账号单独控制可见）。旧快照无标记时按名称兜底。"""
+        with self._lock:
+            m = self._fine_meta.get(key) or {}
+        return bool(m.get("ethics")) or "伦理" in str(key) or "伦理" in str(m.get("title") or "")
 
     def fine_title(self, key: str) -> str:
         with self._lock:

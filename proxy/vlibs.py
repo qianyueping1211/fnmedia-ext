@@ -178,7 +178,8 @@ def get_account_acl(user_guid: str):
 def account_can_see(user: dict, key: str) -> bool:
     """该账号能否看到某虚拟库。
 
-    - 识别不出身份 / 管理员 / 未配置账号 → 默认可见（acl_default_visible）
+    - 识别不出身份 / 未配置的管理员 → 可见；未配置的普通账号 → acl_default_visible
+    - custom: 管理员开启「单独授权」后与普通账号同样按勾选生效
     - 已配置账号 → 仅允许列表内可见
     - 任何被管理员全局隐藏的库对所有人不可见（含管理员自己的飞牛列表，
       管理页仍可重新打开）。
@@ -187,20 +188,51 @@ def account_can_see(user: dict, key: str) -> bool:
         return True
     if is_hidden(key):
         return False
-    if not user or not user.get("known") or user.get("is_admin"):
+    if not user or not user.get("known"):
         return True
     allow = _acl().get(user.get("guid", ""))
     if allow is None:
+        # custom: 管理员未单独授权时仍全部可见（防止把自己锁在外面）；
+        # 一旦对管理员开启「单独授权」，与普通账号一样按勾选生效。
+        if user.get("is_admin"):
+            return True
         return bool(config.get().get("acl_default_visible", True))
     return key in allow
 
 
+def ethics_visible(user: dict) -> bool:
+    """custom: 该账号能否看到「伦理片」分类（按账号设置，管理员也可关闭）。
+
+    未单独设置的账号（含识别不出身份）按 ethics_default_visible，默认不显示。
+    """
+    try:
+        c = config.get()
+        per = c.get("ethics_users") or {}
+        if user and user.get("known") and user.get("guid") in per:
+            return bool(per[user["guid"]])
+        return bool(c.get("ethics_default_visible", False))
+    except Exception:
+        return False
+
+
+def set_ethics_user(user_guid: str, visible) -> None:
+    """visible=None 删除单独设置（回到默认）。"""
+    per = dict(config.get().get("ethics_users") or {})
+    if visible is None:
+        per.pop(user_guid, None)
+    else:
+        per[user_guid] = bool(visible)
+    _update({"ethics_users": per})
+
+
 def account_online_allowed(user: dict) -> bool:
     """该账号能否使用在线搜索 / 在线片源（家长可只给孩子开本地授权库）。"""
-    if not user or not user.get("known") or user.get("is_admin"):
+    if not user or not user.get("known"):
         return True
     allow = _acl().get(user.get("guid", ""))
     if allow is None:
+        if user.get("is_admin"):
+            return True
         return bool(config.get().get("acl_default_online", True))
     # 已配置账号：用其授权里的特殊标记 "__online__" 决定
     return "__online__" in allow

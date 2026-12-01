@@ -6261,7 +6261,9 @@ async def _item_list_impl(request: Request, body: dict, aguid, client, parent):
                     else catalogmod.catalog_title(ccat))
         mdb_cat = catalogmod.catalog_mdb(
             catalogmod.catalog.fine_coarse(ccat) if _fine else ccat)
-        if not catalog_enabled() or not catalog.available(ccat):
+        _eth_block = bool(_fine) and catalog.is_ethics(_fine) and \
+            not vlibs.ethics_visible(fnusers.resolve(request))
+        if _eth_block or not catalog_enabled() or not catalog.available(ccat):
             return JSONResponse({"code": 0, "msg": "", "data": {
                 "mdb_name": mdb_name, "mdb_category": mdb_cat, "top_dir": "",
                 "dir": "", "total": 0, "list": [], "jump_list": None}})
@@ -6291,6 +6293,10 @@ async def _item_list_impl(request: Request, body: dict, aguid, client, parent):
             # 时自然为空，资源列表照常展示，绝不让库根/分类变空。
             _fc_cards = _fine_category_cards(ccat, client, _fguid, mdb_name) \
                 if catalog_fine_on(ccat) else []
+            if _fc_cards and not vlibs.ethics_visible(fnusers.resolve(request)):
+                # custom: 伦理片分类按账号可见（管理员也可关）
+                _fc_cards = [c for c in _fc_cards
+                             if not catalog.is_ethics(fine_lib_key(c["guid"]) or "")]
             if _fc_cards and hot_first_on():
                 _hotn = {c["guid"]: catalog.hot_count(fine_lib_key(c["guid"]) or "", _is_hot_brief)
                          for c in _fc_cards}
@@ -17656,10 +17662,14 @@ async def ext_accounts(request: Request):
     """列出飞牛影视账号及其库授权，供管理页配置。"""
     users = fnusers.list_users()
     acl = vlibs._acl()
+    _eth = dict(config.get().get("ethics_users") or {})
     for u in users:
         u["acl"] = acl.get(u["guid"])  # None=默认；[]=全禁
+        u["ethics"] = _eth.get(u["guid"])  # None=按默认
     return {"code": 0, "msg": "", "data": {
         "users": users,
+        "ethics_enabled": bool(config.get().get("catalog_ethics_enabled", False)),
+        "ethics_default": bool(config.get().get("ethics_default_visible", False)),
         "default_visible": bool(config.get().get("acl_default_visible", True)),
         "default_online": bool(config.get().get("acl_default_online", True)),
         "libs": [{"key": d["key"], "title": d["title"]}
@@ -17671,7 +17681,10 @@ async def ext_account_acl(request: Request):
     """设置账号授权：{guid, allow:[key...含可选 __online__]|null, default_visible?, default_online?}"""
     body = await request.json()
     guid = str(body.get("guid") or "").strip()
-    if guid:
+    if guid and "ethics" in body:
+        # custom: 伦理片按账号可见（null=回到默认）
+        vlibs.set_ethics_user(guid, None if body["ethics"] is None else bool(body["ethics"]))
+    if guid and "allow" in body:
         allow = body.get("allow")
         if allow is None:
             vlibs.set_account_acl(guid, None)
@@ -17685,6 +17698,8 @@ async def ext_account_acl(request: Request):
         patch["acl_default_visible"] = bool(body["default_visible"])
     if "default_online" in body:
         patch["acl_default_online"] = bool(body["default_online"])
+    if "ethics_default" in body:
+        patch["ethics_default_visible"] = bool(body["ethics_default"])
     if patch:
         config.save(patch)
     return {"code": 0, "msg": "", "data": {"acl": vlibs._acl()}}
