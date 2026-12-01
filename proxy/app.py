@@ -4467,7 +4467,7 @@ def _fine_category_cards(coarse: str, client, ancestor_guid: str = "",
 def _hot_category_cards(cat: str, client, lib_guid: str, lib_name: str) -> list[dict]:
     """custom: 热门库首页的视频分类目录卡（「全部」+ 有内容的分类），字段与上游分类卡一致。"""
     items = chart_cache.items(cat)
-    groups = [{"key": "all", "title": "全部", "items": items}] + \
+    groups = ([{"key": "all", "title": "全部", "items": items}] if hot_fine_all_on(cat) else []) + \
         chartmod.hot_categories(cat, items, _hot_cms_facets)
     cards = []
     for grp in groups:
@@ -4499,6 +4499,14 @@ def hot_fine_on(cat: str) -> bool:
     v = config.get().get("hot_fine_categories", False)
     if isinstance(v, dict):
         return bool(v.get(cat))
+    return bool(v)
+
+
+def hot_fine_all_on(cat: str) -> bool:
+    """custom: 分类目录里是否陈列「全部」入口（分库设置，默认显示）。"""
+    v = config.get().get("hot_fine_show_all", True)
+    if isinstance(v, dict):
+        return bool(v.get(cat, True))
     return bool(v)
 
 
@@ -17552,7 +17560,7 @@ async def ext_set_config(request: Request):
         "variety_main_only", "variety_extra_keywords",
         "hot_library_enabled", "hot_library_title", "hot_limit",
         "hot_per_source", "hot_pages_per_source", "hot_refresh_interval",
-        "hot_fine_categories",
+        "hot_fine_categories", "hot_fine_show_all",
         "titles_cache_max_entries", "titles_cache_max_mb",
         "titles_flush_debounce",
         "catalog_library_enabled",
@@ -17583,6 +17591,11 @@ async def ext_set_config(request: Request):
         patch["hot_per_source"] = max(20, min(240, int(patch["hot_per_source"])))
     if "hot_pages_per_source" in patch:
         patch["hot_pages_per_source"] = max(1, min(10, int(patch["hot_pages_per_source"])))
+    if "hot_fine_show_all" in patch:
+        _av = patch["hot_fine_show_all"]
+        patch["hot_fine_show_all"] = ({c: bool(_av.get(c, True)) for c in
+                                       ("movie", "tv", "anime", "variety")}
+                                      if isinstance(_av, dict) else bool(_av))
     if "hot_fine_categories" in patch:
         _hv = patch["hot_fine_categories"]
         if isinstance(_hv, dict):

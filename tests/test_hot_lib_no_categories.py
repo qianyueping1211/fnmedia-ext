@@ -69,6 +69,12 @@ class HotCategoryTests(unittest.IsolatedAsyncioTestCase):
         legacy = await self.list_({"hot_fine_categories": True})
         self.assertEqual(legacy["list"][0]["title"], "全部")
 
+    async def test_all_entry_switch(self):
+        d = await self.list_({"hot_fine_categories": {"tv": True}, "hot_fine_show_all": {"tv": False}})
+        self.assertEqual([r["title"] for r in d["list"]], ["国产剧", "欧美剧", "韩剧"])
+        d2 = await self.list_({"hot_fine_categories": {"tv": True}, "hot_fine_show_all": {"movie": False}})
+        self.assertEqual(d2["list"][0]["title"], "全部")
+
     async def test_category_detail_node_is_directory(self):
         g = app.hot_cat_guid("tv", "kr")
         with patch.object(app.chart_cache, "items", side_effect=lambda cat: list(TV)):
@@ -88,6 +94,7 @@ class HotLibSwitchUiTests(unittest.IsolatedAsyncioTestCase):
         html = admin_ui.ADMIN_HTML
         for c in ("movie", "tv", "anime", "variety"):
             self.assertIn(f'id="hotFineCat-{c}"', html)
+            self.assertIn(f'id="hotFineAll-{c}"', html)
         self.assertIn("hot_fine_categories:", html)
         self.assertIn("与海量片库无关", html)
 
