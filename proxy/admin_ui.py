@@ -484,12 +484,12 @@ pre.log{max-height:240px;overflow:auto;background:#211f1b;color:#e9e4dc;border-r
             <label><input type="checkbox" id="catFineAll-variety"/> 含「全部资源」</label>
           </div>
           <span class="sub muted sm">分类来自各资源站自带的分类（跨站合并同义名）；不勾选则进入后直接陈列资源列表。</span>
-          <label style="display:block;margin-top:8px"><input type="checkbox" id="catProgressive"/> 分步加载（滚到底再加载下一批，总数随之增长；关闭则一次显示约 5000 项总数）</label>
+          <label style="display:block;margin-top:8px"><input type="checkbox" id="catProgressive"/> 分步加载（只显示已加载的片子，滚到底再加载下一批，总数随之增长；关闭则一次显示约 5000 项总数）</label>
         </div>
         <label class="switch-row">
           <input type="checkbox" id="catEthics"/>
           <span>启用伦理片分类（总开关）
-            <span class="sub">默认关闭；打开后再按「子账号观看权限」里逐个账号决定谁能看到「伦理片」（管理员也可单独关闭）。涉未成年/非自愿内容永久屏蔽，不受此开关影响</span></span>
+            <span class="sub">默认关闭；打开后在「子账号观看权限」里为每个账号勾选「伦理片」才可见。涉未成年/非自愿内容永久屏蔽，不受此开关影响</span></span>
         </label>
         <div class="btn-row">
           <button class="primary small" onclick="saveCatCfg()">保存海量设置</button>
@@ -536,11 +536,6 @@ pre.log{max-height:240px;overflow:auto;background:#211f1b;color:#e9e4dc;border-r
         <label class="switch-row">
           <input type="checkbox" id="aclDefaultOnline"/>
           <span>未配置的账号默认可用在线搜索/在线片源</span>
-        </label>
-        <label class="switch-row">
-          <input type="checkbox" id="ethicsDefault"/>
-          <span>未单独设置的账号默认显示「伦理片」分类
-            <span class="sub">默认关闭。需先在「海量片库」打开伦理片总开关；每个账号（含管理员）可在下方单独设置</span></span>
         </label>
         <div class="btn-row">
           <button class="primary small" onclick="saveAclDefaults()">保存默认策略</button>
@@ -1532,7 +1527,6 @@ function renderAcl(){
   const d=ACCOUNTS.data;
   $("aclDefaultVisible").checked=!!d.default_visible;
   $("aclDefaultOnline").checked=!!d.default_online;
-  if($("ethicsDefault"))$("ethicsDefault").checked=!!d.ethics_default;
   const libs=d.libs||[];
   box.innerHTML=(d.users||[]).map(u=>{
     const acl=u.acl,configured=Array.isArray(acl);
@@ -1545,18 +1539,14 @@ function renderAcl(){
     const onlineOn=allow?allow.has("__online__"):true;
     return `<div style="border:1px solid var(--line);border-radius:9px;padding:9px;margin:8px 0">
       <div style="display:flex;align-items:center;gap:10px;margin-bottom:4px;flex-wrap:wrap">
-        <b>${esc(u.name)}${u.is_admin?' <span class="sub">（管理员：未开「单独授权」时全部可见；开启后同样按勾选生效）</span>':''}</b>
-        <label style="font-size:12px" title="伦理片分类是否对该账号显示">伦理片
-          <select onchange="saveEthicsUser('${u.guid}',this.value)" ${d.ethics_enabled?"":"disabled title='请先在海量片库打开伦理片总开关'"}>
-            <option value="" ${u.ethics==null?"selected":""}>按默认（${d.ethics_default?"显示":"不显示"}）</option>
-            <option value="1" ${u.ethics===true?"selected":""}>显示</option>
-            <option value="0" ${u.ethics===false?"selected":""}>不显示</option>
-          </select></label>
+        <b>${esc(u.name)}</b>
         <label style="margin-left:auto;font-size:12px"><input type="checkbox" ${configured?"checked":""} onchange="toggleAclMode('${u.guid}',this)"/> 单独授权</label>
       </div>
       <div data-acl-libs="${u.guid}" ${configured?"":"style='opacity:.5'"}>
         <label style="display:inline-flex;align-items:center;gap:4px;margin:2px 10px 2px 0;font-size:12px">
           <input type="checkbox" data-k="__online__" ${onlineOn?"checked":""} ${configured?"":"disabled"}/>在线搜索/片源</label>
+        ${d.ethics_enabled?`<label style="display:inline-flex;align-items:center;gap:4px;margin:2px 10px 2px 0;font-size:12px">
+          <input type="checkbox" data-k="__ethics__" ${(allow?allow.has("__ethics__"):!!u.is_admin)?"checked":""} ${configured?"":"disabled"}/>伦理片</label>`:""}
         ${checks}
       </div>
       <div class="btn-row" style="margin-top:6px">
@@ -1578,15 +1568,10 @@ async function saveAclRaw(guid,allow){
   const r=await jpost("/v/api/ext/account/acl",{guid,allow});
   if(r.code===0){toast("账号授权已保存");await loadAccounts();}else toast(r.msg||"保存失败","fail");
 }
-async function saveEthicsUser(guid,v){
-  const r=await jpost("/v/api/ext/account/acl",{guid,ethics:v===""?null:v==="1"});
-  if(r.code===0){toast("伦理片可见性已保存");await loadAccounts();}else toast(r.msg||"保存失败","fail");
-}
 async function saveAclDefaults(){
   const r=await jpost("/v/api/ext/account/acl",{
     default_visible:$("aclDefaultVisible").checked,
-    default_online:$("aclDefaultOnline").checked,
-    ethics_default:!!($("ethicsDefault")&&$("ethicsDefault").checked)});
+    default_online:$("aclDefaultOnline").checked});
   if(r.code===0){toast("默认策略已保存");await loadAccounts();}else toast(r.msg||"保存失败","fail");
 }
 function renderLibrary(){

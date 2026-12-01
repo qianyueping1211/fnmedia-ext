@@ -81,9 +81,6 @@ DEFAULTS = {
     # 伦理片一级分类展示开关：默认关；管理台显式打开后一级目录才出现伦理片分类。
     # 硬红线（涉未成年/非自愿）不受此开关影响，永久屏蔽。
     "catalog_ethics_enabled": False,
-    # custom: 伦理片按账号可见（guid→bool，管理员也可关）；未单独设置的账号按默认。
-    "ethics_users": {},
-    "ethics_default_visible": False,
     # T4 远程订阅源的「T4 选片」聚合库（云端插件按需浏览/播放，非 CMS 深翻）
     "t4_library_enabled": True,
     # 历史 Guard 配置仅保留用于旧配置迁移；主线无安卓，三类入口一律停用。

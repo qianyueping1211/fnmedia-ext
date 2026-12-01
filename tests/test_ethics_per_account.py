@@ -17,16 +17,16 @@ def cfg(**kw):
 
 
 class EthicsTests(unittest.TestCase):
-    def test_default_hidden_even_for_admin(self):
-        with cfg(ethics_users={}, ethics_default_visible=False):
-            self.assertFalse(vlibs.ethics_visible(ADMIN))
+    def test_unconfigured_only_admin(self):
+        with cfg(lib_acl={}):
+            self.assertTrue(vlibs.ethics_visible(ADMIN))
             self.assertFalse(vlibs.ethics_visible(KID))
+            self.assertFalse(vlibs.ethics_visible({"known": False}))
 
-    def test_per_account_overrides_default(self):
-        with cfg(ethics_users={"a1": False, "k1": True}, ethics_default_visible=True):
+    def test_acl_checkbox_controls_everyone(self):
+        with cfg(lib_acl={"a1": ["chart:tv"], "k1": ["__ethics__"]}):
             self.assertFalse(vlibs.ethics_visible(ADMIN))
             self.assertTrue(vlibs.ethics_visible(KID))
-            self.assertTrue(vlibs.ethics_visible({"known": True, "guid": "x"}))
 
     def test_is_ethics_by_meta_or_name(self):
         c = app.catalog
@@ -34,10 +34,6 @@ class EthicsTests(unittest.TestCase):
             self.assertTrue(c.is_ethics("x"))
             self.assertTrue(c.is_ethics("伦理片"))
             self.assertFalse(c.is_ethics("动作片"))
-
-    def test_defaults_persistable(self):
-        for k in ("ethics_users", "ethics_default_visible"):
-            self.assertIn(k, app.config.DEFAULTS if hasattr(app.config, "DEFAULTS") else __import__("config").DEFAULTS)
 
 
 class AdminAclTests(unittest.TestCase):

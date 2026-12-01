@@ -201,28 +201,17 @@ def account_can_see(user: dict, key: str) -> bool:
 
 
 def ethics_visible(user: dict) -> bool:
-    """custom: 该账号能否看到「伦理片」分类（按账号设置，管理员也可关闭）。
+    """custom: 「伦理片」分类按账号授权，与在线搜索一样是授权里的一个勾选项（__ethics__）。
 
-    未单独设置的账号（含识别不出身份）按 ethics_default_visible，默认不显示。
+    已开启单独授权的账号（含管理员）按是否勾选；未单独授权时只有管理员可见，
+    普通账号与识别不出身份的访问一律不显示。
     """
-    try:
-        c = config.get()
-        per = c.get("ethics_users") or {}
-        if user and user.get("known") and user.get("guid") in per:
-            return bool(per[user["guid"]])
-        return bool(c.get("ethics_default_visible", False))
-    except Exception:
+    if not user or not user.get("known"):
         return False
-
-
-def set_ethics_user(user_guid: str, visible) -> None:
-    """visible=None 删除单独设置（回到默认）。"""
-    per = dict(config.get().get("ethics_users") or {})
-    if visible is None:
-        per.pop(user_guid, None)
-    else:
-        per[user_guid] = bool(visible)
-    _update({"ethics_users": per})
+    allow = _acl().get(user.get("guid", ""))
+    if allow is None:
+        return bool(user.get("is_admin"))
+    return "__ethics__" in allow
 
 
 def account_online_allowed(user: dict) -> bool:

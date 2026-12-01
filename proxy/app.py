@@ -6314,16 +6314,16 @@ async def _item_list_impl(request: Request, body: dict, aguid, client, parent):
                 total = len(_fc_cards)
                 _is_cards = True
         if not _is_cards and _catalog_progressive_on():
-            # custom: 分步加载——上报的总数只比已加载多两页；前端滚到底再请求下一页，
+            # custom: 分步加载——上报的总数只比已加载多 1 项；前端滚到底再请求下一页，
             # 每次响应把总数往后推，直到真正翻完。
-            # 以本次请求位置为准（而非全局已缓存条数），保证每次只“往后看两页”。
+            # 以本次请求位置为准（而非全局已缓存条数）。
             _end = offset + len(briefs)
             if not briefs:
                 total = min(total, offset)  # 真到末尾：报真实条数，前端自然停
-            elif len(briefs) < page_size:
-                total = min(total, _end + page_size)  # 可能是慢源抖动：再给一次机会
             else:
-                total = min(total, _end + page_size * 2)
+                # 只多报 1 项：前端只为已到的片子铺格子，滚到底才请求下一页
+                # （Web 端每页 50，原先领先两页会一次铺 150 格导致进页卡顿）。
+                total = min(total, _end + 1)
         if offset == 0:
             warm_catalog_briefs(briefs[:18])
         return JSONResponse({"code": 0, "msg": "", "data": {
@@ -17693,14 +17693,11 @@ async def ext_accounts(request: Request):
     """列出飞牛影视账号及其库授权，供管理页配置。"""
     users = fnusers.list_users()
     acl = vlibs._acl()
-    _eth = dict(config.get().get("ethics_users") or {})
     for u in users:
         u["acl"] = acl.get(u["guid"])  # None=默认；[]=全禁
-        u["ethics"] = _eth.get(u["guid"])  # None=按默认
     return {"code": 0, "msg": "", "data": {
         "users": users,
         "ethics_enabled": bool(config.get().get("catalog_ethics_enabled", False)),
-        "ethics_default": bool(config.get().get("ethics_default_visible", False)),
         "default_visible": bool(config.get().get("acl_default_visible", True)),
         "default_online": bool(config.get().get("acl_default_online", True)),
         "libs": [{"key": d["key"], "title": d["title"]}
@@ -17712,9 +17709,6 @@ async def ext_account_acl(request: Request):
     """设置账号授权：{guid, allow:[key...含可选 __online__]|null, default_visible?, default_online?}"""
     body = await request.json()
     guid = str(body.get("guid") or "").strip()
-    if guid and "ethics" in body:
-        # custom: 伦理片按账号可见（null=回到默认）
-        vlibs.set_ethics_user(guid, None if body["ethics"] is None else bool(body["ethics"]))
     if guid and "allow" in body:
         allow = body.get("allow")
         if allow is None:
@@ -17729,8 +17723,6 @@ async def ext_account_acl(request: Request):
         patch["acl_default_visible"] = bool(body["default_visible"])
     if "default_online" in body:
         patch["acl_default_online"] = bool(body["default_online"])
-    if "ethics_default" in body:
-        patch["ethics_default_visible"] = bool(body["ethics_default"])
     if patch:
         config.save(patch)
     return {"code": 0, "msg": "", "data": {"acl": vlibs._acl()}}

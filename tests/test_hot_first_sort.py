@@ -87,10 +87,10 @@ class ProgressiveTotalTests(unittest.IsolatedAsyncioTestCase):
             r = await app._item_list_impl(req(), body, app.fine_lib_guid("纪录片"), clientmod.Client(kind="web"), "")
         return json.loads(r.body)["data"]["total"]
 
-    async def test_total_grows_two_pages_ahead(self):
-        self.assertEqual(await self.page(0, 22), 66)
-        self.assertEqual(await self.page(44, 22), 110)
-        self.assertEqual(await self.page(88, 10), 120)
+    async def test_total_grows_one_item_ahead(self):
+        self.assertEqual(await self.page(0, 22), 23)
+        self.assertEqual(await self.page(44, 22), 67)
+        self.assertEqual(await self.page(88, 10), 99)
         self.assertEqual(await self.page(98, 0), 98)
 
     async def test_switch_off_reports_estimate(self):
