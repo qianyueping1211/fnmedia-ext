@@ -39,3 +39,23 @@ class DatedEpisodeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SameDayTests(unittest.TestCase):
+    def test_two_episodes_same_day_align_across_naming_styles(self):
+        a = ["20261021第0期", "20261022-01", "20261022-02"]
+        b = ["20261022第2期", "20261022第1期"]  # 顺序打乱也按当日序号对齐
+        brief = {"guid": "w" * 32, "title": "某综艺", "year": "2026", "chart": {"cat": "variety"},
+                 "lines": {"a::m": [ep(t, i) for i, t in enumerate(a)],
+                           "b::m": [ep(t, 10 + i) for i, t in enumerate(b)]}}
+        rows = sm.Store()._regular_rows(brief)
+        got = [{ln: e["title"] for ln, e in r.items()} for r in rows]
+        self.assertEqual(got, [
+            {"a::m": "20261021第0期"},
+            {"a::m": "20261022-01", "b::m": "20261022第1期"},
+            {"a::m": "20261022-02", "b::m": "20261022第2期"},
+        ])
+
+    def test_single_episode_day_unchanged(self):
+        rows = list(t4.playlist_entries([ep("20261010第1期上", 1), ep("20261011第1期下", 2)], "x"))
+        self.assertEqual([k for k, _ in rows], ["date:20261010:1", "date:20261011:3"])

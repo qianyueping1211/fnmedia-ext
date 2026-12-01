@@ -192,16 +192,50 @@ _EP_DATE_RE = re.compile(r"(?<!\d)(20\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(
 _EP_PART = {"上": 1, "中": 2, "下": 3}
 
 
-def _dated_episode_key(compact: str) -> str:
-    """custom: 「20261010第1期上」「第20261010期上」→ date:20261010:1；无日期或剧集名返回 ''。"""
+def _dated_episode_key(normalized: str) -> str:
+    """custom: 「20261010第1期上」「第20261010期上」「20261022-01」→ date:YYYYMMDD:上中下；
+    无日期或剧集名返回 ''。日期在保留标点的名字上识别（「-01」不能粘成日期的一部分）。"""
+    compact = re.sub(r"[^\w]", "", normalized or "")
     if not compact or re.search(r"[集话]", compact):
         return ""
-    m = _EP_DATE_RE.search(compact)
+    m = _EP_DATE_RE.search(normalized)
     if not m:
         return ""
     part = re.search(r"期([上中下])|([上中下])(?:篇)?$", compact)
     p = _EP_PART.get((part.group(1) or part.group(2)) if part else "", 0)
     return f"date:{m.group(0)}:{p}"
+
+
+def _intraday_number(title: str) -> int | None:
+    """同一天多期的当日序号：「20261022-02」「20261022_2」「20261022第2期」→ 2。"""
+    compact = re.sub(r"\s+", "", title or "")
+    m = _EP_DATE_RE.search(compact)
+    if not m:
+        return None
+    tail = compact[m.end():]
+    n = re.match(r"[-_.]0*(\d{1,2})(?!\d)", tail) or re.search(r"第0*(\d{1,2})期", tail)
+    return int(n.group(1)) if n else None
+
+
+def _split_same_day(rows):
+    """custom: 同一线路同一天（同上/中/下）有多期时按当日序号拆开：第 1 期保留日期键，
+    第 k 期加 :k，使各站「-01/-02」与「第1期/第2期」两两对齐；单期的日子不变。"""
+    groups: dict[str, list[int]] = {}
+    for i, (key, _ep) in enumerate(rows):
+        if key and re.match(r"(?:season:\d+:)?date:", key):
+            groups.setdefault(key, []).append(i)
+    if not any(len(v) > 1 for v in groups.values()):
+        return rows
+    rows = list(rows)
+    for key, idx in groups.items():
+        if len(idx) < 2:
+            continue
+        order = sorted(idx, key=lambda i: (
+            _intraday_number(rows[i][1].get("title", "")) or 999, i))
+        for k, i in enumerate(order, 1):
+            if k > 1:
+                rows[i] = (f"{key}:{k}", rows[i][1])
+    return rows
 
 
 def episode_key(title: str, flag: str = "", play_id: str = "") -> str:
@@ -222,7 +256,7 @@ def episode_key(title: str, flag: str = "", play_id: str = "") -> str:
     # custom: 按播出日期命名的综艺期数（「20261010第1期上」与「第20261010期上」是同一期）
     # 用「日期+上/中/下」作身份跨资源站对齐；带「集/话」的剧集名不走此规则。键名按日期定宽，
     # 排序即时间先后。
-    dated = _dated_episode_key(compact_label)
+    dated = _dated_episode_key(re.sub(r"\s+", "-", title.strip()).casefold())
     if dated:
         season = _season_from_flag(flag)
         return dated if season == 1 else f"season:{season}:{dated}"
@@ -260,6 +294,7 @@ def playlist_entries(episodes: list[dict], flag: str):
     """Yield unique coordinates; retain distinct versions without aligning them."""
     rows = [(episode_key(e["title"], e.get("play_from") or flag, e.get("url", "")), e)
             for e in episodes]
+    rows = _split_same_day(rows)
     counts, labels = {}, {}
     for key, ep in rows:
         counts[key] = counts.get(key, 0) + 1
