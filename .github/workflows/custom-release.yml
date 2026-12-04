@@ -54,6 +54,36 @@ jobs:
             echo "skip=0" >> "$GITHUB_OUTPUT"
           fi
 
+      # 先校验签名 Secrets（首尾行、可解析、未过期、飞牛签发、私钥与证书配对），
+      # 不符合立即失败，避免打包后才发现内容不对。未配置时跳过（出未签名包）。
+      - name: Check signing secrets
+        if: steps.exists.outputs.skip == '0'
+        env:
+          FNPACK_SIGNING_KEY: ${{ secrets.FNPACK_SIGNING_KEY }}
+          FNPACK_SIGNING_CERT: ${{ secrets.FNPACK_SIGNING_CERT }}
+        run: |
+          if [ -z "${FNPACK_SIGNING_KEY}${FNPACK_SIGNING_CERT}" ]; then echo "未配置签名，跳过校验"; exit 0; fi
+          set -euo pipefail
+          fail(){ echo "::error::$1"; exit 1; }
+          d="$(mktemp -d)"; trap 'rm -rf "$d"' EXIT
+          ( umask 077
+            printf '%s\n' "${FNPACK_SIGNING_KEY:-}"  | tr -d '\r' | sed 's/[[:space:]]*$//' | grep -v '^$' > "$d/k" || true
+            printf '%s\n' "${FNPACK_SIGNING_CERT:-}" | tr -d '\r' | sed 's/[[:space:]]*$//' | grep -v '^$' > "$d/c" || true )
+          [ -s "$d/k" ] || fail "未配置 FNPACK_SIGNING_KEY"
+          [ -s "$d/c" ] || fail "未配置 FNPACK_SIGNING_CERT"
+          [ "$(head -n1 "$d/k")" = "-----BEGIN PRIVATE KEY-----" ] || fail "FNPACK_SIGNING_KEY 第一行必须是 -----BEGIN PRIVATE KEY-----"
+          [ "$(tail -n1 "$d/k")" = "-----END PRIVATE KEY-----" ]   || fail "FNPACK_SIGNING_KEY 最后一行必须是 -----END PRIVATE KEY-----"
+          [ "$(head -n1 "$d/c")" = "-----BEGIN CERTIFICATE-----" ] || fail "FNPACK_SIGNING_CERT 第一行必须是 -----BEGIN CERTIFICATE-----"
+          [ "$(tail -n1 "$d/c")" = "-----END CERTIFICATE-----" ]   || fail "FNPACK_SIGNING_CERT 最后一行必须是 -----END CERTIFICATE-----"
+          [ "$(grep -c -- '-----BEGIN' "$d/k")" = 1 ] || fail "FNPACK_SIGNING_KEY 只能包含一段私钥"
+          [ "$(grep -c -- '-----BEGIN' "$d/c")" = 1 ] || fail "FNPACK_SIGNING_CERT 只能包含一张证书"
+          openssl pkey -in "$d/k" -noout 2>/dev/null || fail "FNPACK_SIGNING_KEY 内容损坏，无法解析（是否少复制了字符？）"
+          openssl x509 -in "$d/c" -noout 2>/dev/null || fail "FNPACK_SIGNING_CERT 内容损坏，无法解析（是否少复制了字符？）"
+          openssl x509 -in "$d/c" -noout -checkend 0 >/dev/null || fail "证书已过期，请在开发者中心重新签发"
+          openssl x509 -in "$d/c" -noout -issuer | grep -q "fnOS App Center CA" || fail "证书不是飞牛开发者中心签发的"
+          [ "$(openssl pkey -in "$d/k" -pubout)" = "$(openssl x509 -in "$d/c" -noout -pubkey)" ] || fail "私钥与证书不配对"
+          echo "签名配置校验通过（有效期至 $(openssl x509 -in "$d/c" -noout -enddate | cut -d= -f2)）"
+
       - name: Build fpk
         if: steps.exists.outputs.skip == '0'
         env:
