@@ -64,3 +64,18 @@ class HongguoTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HongguoPortTests(unittest.TestCase):
+    def test_host_port_38787_local_only(self):
+        self.assertEqual(hongguo_deploy.HOST_PORT, 38787)
+        self.assertIn('"127.0.0.1:38787:8787"', hongguo_deploy._compose_text("img"))
+        self.assertEqual(hongguo_deploy.CONTAINER_BASE, "http://127.0.0.1:38787")
+
+    def test_site_conf_follows_port(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            with patch.object(hongguo_deploy, "HOME", Path(d)):
+                hongguo_deploy._install_runtime(Path(d) / "rt", standalone=True)
+            conf = json.loads((Path(d) / "rt" / "sites" / "hongguo_web.json").read_text())
+        self.assertEqual(conf["base"], "http://127.0.0.1:38787")

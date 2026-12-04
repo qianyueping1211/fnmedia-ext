@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -16,6 +17,10 @@ from urllib.parse import urljoin
 
 import httpx
 
+# 容器映射到 NAS 本机的端口（容器内部仍是 8787）。8787 常被其它程序占用，
+# 默认改用 38787；可用环境变量 HONGGUO_PORT 覆盖。
+HOST_PORT = int(os.environ.get("HONGGUO_PORT", "38787"))
+CONTAINER_BASE = os.environ.get("HONGGUO_BASE", f"http://127.0.0.1:{HOST_PORT}")
 # 登记到资源站列表时的显示名（sourcechoice 用它把显示名前缀的线路映射回源 id）。
 HONGGUO_SOURCE_NAME = "红果短剧(Web容器)"
 IMAGE = os.environ.get("HONGGUO_IMAGE", "ghcr.io/kid941005/hongguo-web:latest")
@@ -59,7 +64,7 @@ def _compose_text(image: str | None = None) -> str:
         "  hongguo-web:\n"
         f"    image: {image or IMAGE}\n"
         "    ports:\n"
-        "      - \"127.0.0.1:8787:8787\"\n"
+        f"      - \"127.0.0.1:{HOST_PORT}:8787\"\n"
         "    environment:\n"
         "      TZ: Asia/Shanghai\n"
         f"{token_line}"
@@ -226,8 +231,11 @@ def _install_runtime(target: Path, *, standalone: bool = False) -> None:
         shutil.copy2(ASSETS / "resolver" / "registry_standalone.py",
                      target / "resolver" / "registry.py")
     (target / "sites").mkdir(parents=True, exist_ok=True)
-    shutil.copy2(ASSETS / "sites" / "hongguo_web.json",
-                 target / "sites" / "hongguo_web.json")
+    # 站点配置里的容器地址跟随 HOST_PORT 写入
+    conf = json.loads((ASSETS / "sites" / "hongguo_web.json").read_text(encoding="utf-8"))
+    conf["base"] = CONTAINER_BASE
+    (target / "sites" / "hongguo_web.json").write_text(
+        json.dumps(conf, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
 def _write_dynamic_url_dropin() -> None:
@@ -329,7 +337,7 @@ def _health() -> tuple[bool, str]:
         token = os.environ.get("HONGGUO_TOKEN", "")
         if token:
             params["at"] = token
-        r = httpx.get("http://127.0.0.1:8787/health", params=params,
+        r = httpx.get(f"{CONTAINER_BASE}/health", params=params,
                       timeout=3.0, trust_env=False)
         data = r.json()
         if r.status_code == 200 and data.get("ok"):
@@ -450,11 +458,12 @@ def _repair_work(ensure_source) -> None:
                 raise RuntimeError("容器启动失败，请查看 deploy.log")
         elif not container.get("running") or not container.get("healthy"):
             _stage("starting")
+            # up -d 会按新的 compose（例如端口改动）重建容器；数据卷保留。
             with LOG.open("a", encoding="utf-8") as log:
                 subprocess.run(["docker", "compose", "-f", str(COMPOSE),
-                                "restart"], cwd=HOME, stdout=log,
+                                "up", "-d"], cwd=HOME, stdout=log,
                                stderr=subprocess.STDOUT, text=True,
-                               timeout=120, check=False)
+                               timeout=300, check=False)
         _stage("waiting_health")
         deadline = time.time() + 60
         while time.time() < deadline:
