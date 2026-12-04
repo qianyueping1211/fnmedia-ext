@@ -56,7 +56,26 @@ jobs:
 
       - name: Build fpk
         if: steps.exists.outputs.skip == '0'
-        run: python custom/build_local_fpk.py --out dist
+        env:
+          # 飞牛开发者签名（仓库 Settings → Secrets → Actions）。未配置时出未签名包。
+          FNPACK_SIGNING_KEY: ${{ secrets.FNPACK_SIGNING_KEY }}
+          FNPACK_SIGNING_CERT: ${{ secrets.FNPACK_SIGNING_CERT }}
+        run: |
+          set -euo pipefail
+          if [ -n "${FNPACK_SIGNING_KEY}" ] && [ -n "${FNPACK_SIGNING_CERT}" ]; then
+            sha256sum -c custom/tools/fnpack.sha256
+            FNP=custom/tools/fnpack-1.3.4-linux-amd64
+            chmod +x "$FNP"
+            d="$(mktemp -d)"; trap 'rm -rf "$d"' EXIT
+            ( umask 077; printf '%s\n' "$FNPACK_SIGNING_KEY" > "$d/developer.key"
+              printf '%s\n' "$FNPACK_SIGNING_CERT" > "$d/developer.crt" )
+            python custom/build_local_fpk.py --out dist --fnpack "$FNP" \
+              --key "$d/developer.key" --cert "$d/developer.crt"
+            echo "签名包已生成"
+          else
+            python custom/build_local_fpk.py --out dist
+            echo "未配置签名密钥：生成未签名包"
+          fi
 
       - name: Release notes
         if: steps.exists.outputs.skip == '0'

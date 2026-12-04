@@ -123,10 +123,66 @@ def manifest_version(upstream_ver: str, rev: str) -> str:
     return f"{major}.{minor}.{patch * 1000 + n}"
 
 
+def _build_with_fnpack(args, work: Path, app: Path, version: str, manifest_ver: str) -> int:
+    """官方 fnpack 打包：项目目录 = manifest + app/ + cmd/ config/ wizard/ + 图标。
+    有 --key/--cert 时签名；否则 --nosign（仅调试用）。"""
+    import subprocess
+    proj = work / "proj"
+    proj.mkdir()
+    shutil.move(str(app), str(proj / "app"))
+    manifest = (FPK / "manifest.in").read_text(encoding="utf-8").replace("@VERSION@", manifest_ver)
+    (proj / "manifest").write_text(manifest.rstrip("\n") + "\n", encoding="utf-8")
+    for name in ("ICON.PNG", "ICON_256.PNG"):
+        if (FPK / name).exists():
+            shutil.copy2(FPK / name, proj / name)
+    for d in ("cmd", "config", "wizard"):
+        if (FPK / d).exists():
+            shutil.copytree(FPK / d, proj / d)
+    for f in (proj / "cmd").iterdir():
+        f.chmod(0o755)
+    cmd = [str(Path(args.fnpack).resolve()), "build", "-d", str(proj)]
+    signed = bool(args.key and args.cert)
+    if signed:
+        cmd += ["--key", str(Path(args.key).resolve()), "--cert", str(Path(args.cert).resolve())]
+    else:
+        cmd += ["--nosign"]
+    outdir = work / "fnpack-out"
+    outdir.mkdir()
+    r = subprocess.run(cmd, cwd=outdir, capture_output=True, text=True)
+    # 不回显 stdout/stderr 里可能出现的路径之外的内容；失败时打印供排错（不含密钥内容）
+    if r.returncode != 0:
+        print("fnpack failed:", (r.stdout + r.stderr)[-2000:], file=sys.stderr)
+        return 3
+    fpks = list(outdir.rglob("*.fpk")) + list(proj.rglob("*.fpk")) + list(proj.parent.glob("*.fpk"))
+    if not fpks:
+        print("fnpack produced no .fpk:", (r.stdout + r.stderr)[-2000:], file=sys.stderr)
+        return 4
+    # 插件内「版本更新」用 `tar xzf PKG app.tgz` 解包：签名包也必须保持这个结构，
+    # 否则宁可构建失败，也不能发出更新不了的包。
+    r2 = subprocess.run(["tar", "xzf", str(fpks[0]), "-O", "app.tgz"],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    if r2.returncode != 0:
+        print("fnpack 产物无法按更新器方式解出 app.tgz:", r2.stderr[-500:], file=sys.stderr)
+        return 5
+    out_dir = Path(args.out)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    final = out_dir / f"fnmedia-ext-{version}.fpk"
+    shutil.copy2(fpks[0], final)
+    sha = hashlib.sha256(final.read_bytes()).hexdigest()
+    (out_dir / (final.name + ".sha256")).write_text(f"{sha}  {final.name}\n")
+    print(f"[fpk] fnpack {'signed' if signed else 'nosign'} version={version} manifest={manifest_ver}")
+    print(f"[fpk] {final} ({final.stat().st_size/1048576:.1f} MiB)")
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=str(ROOT / "dist"))
     ap.add_argument("--revision", default=None, help="覆盖 custom/REVISION")
+    ap.add_argument("--fnpack", default=None,
+                    help="用官方 fnpack 打包（可签名）；不给则用内置打包（未签名）")
+    ap.add_argument("--key", default=None, help="开发者私钥（配合 --fnpack 签名）")
+    ap.add_argument("--cert", default=None, help="开发者证书（配合 --fnpack 签名）")
     args = ap.parse_args()
 
     upstream_ver = (ROOT / "VERSION").read_text(encoding="utf-8").split()[0]
@@ -148,6 +204,9 @@ def main() -> int:
         if bad:
             print("ERROR: 包内出现运行时私有文件:", bad[:10], file=sys.stderr)
             return 2
+
+        if args.fnpack:
+            return _build_with_fnpack(args, work, app, version, manifest_ver)
 
         buf = io.BytesIO()
         with tarfile.open(fileobj=buf, mode="w:gz", compresslevel=6) as tf:
