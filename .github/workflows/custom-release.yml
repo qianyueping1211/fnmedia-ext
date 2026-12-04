@@ -94,7 +94,7 @@ jobs:
           set -euo pipefail
           if [ -n "${FNPACK_SIGNING_KEY}" ] && [ -n "${FNPACK_SIGNING_CERT}" ]; then
             sha256sum -c custom/tools/fnpack.sha256
-            FNP=custom/tools/fnpack-1.3.4-linux-amd64
+            FNP=custom/tools/fnpack
             chmod +x "$FNP"
             d="$(mktemp -d)"; trap 'rm -rf "$d"' EXIT
             ( umask 077; printf '%s\n' "$FNPACK_SIGNING_KEY" > "$d/developer.key"
