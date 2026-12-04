@@ -20,6 +20,7 @@ from typing import Any
 
 import httpx
 
+import cmscompat
 import netutil
 import providers
 from store import make_guid
@@ -185,6 +186,10 @@ def classify(name: str) -> str | None:
         return "variety"
     if any(k in n for k in _TV_KW):
         return "tv"
+    # 上游 1.4.32：「XX剧」通用兜底（美国剧、Netflix自制剧、反转爽剧等衍生写法；
+    # 短剧/漫剧已在 _EXCLUDE_KW 提前排除）
+    if n.endswith("剧") and len(n) <= 12:
+        return "tv"
     if any(k in n for k in _MOVIE_KW):
         return "movie"
     # “动作片/喜剧片/剧情片/科幻片…”这类以“片”结尾的归入电影
@@ -231,29 +236,98 @@ def classify_source_class(name: str, adult_allowed: bool) -> str | None:
     return ADULT_CAT
 
 
+def _cms_base(api: str) -> str:
+    """苹果 CMS 请求根地址。JSON 源沿用去 /at/json 的旧行为；XML 源保留原接口。
+    （上游 1.4.32）"""
+    s = (api or "").split("?")[0]
+    if "/at/xml" in s.lower():
+        return s
+    return s.split("/at/json")[0]
+
+
+def _cms_payload(text: str) -> dict | None:
+    """解析采集响应：苹果CMS JSON → XML(RSS) → 其他 CMS 结构归一（上游 1.4.32）。"""
+    if not text:
+        return None
+    if not text.lstrip().startswith("<"):
+        try:
+            j = json.loads(text.lstrip("\ufeff"))
+            if isinstance(j, dict):
+                if isinstance(j.get("list"), list) or isinstance(j.get("class"), list):
+                    return j
+                norm = cmscompat.norm_payload(j)
+                return norm or j
+        except Exception:
+            pass
+    j = providers.parse_cms_xml(text)
+    if not isinstance(j, dict):
+        return cmscompat.normalize_text(text)
+    return j
+
+
+def _parse_xml_class_list(text: str) -> list[dict]:
+    """解析 at/xml 的 <class><ty id pid>名称</ty></class> 分类表。"""
+    if not text or "<" not in text:
+        return []
+    try:
+        import xml.etree.ElementTree as ET
+        root = ET.fromstring(providers.sanitize_xml(text))
+    except Exception:
+        return []
+    out = []
+    for node in root.iter():
+        if (node.tag or "").lower() != "ty":
+            continue
+        name = (node.text or "").strip()
+        tid = node.get("id") or ""
+        if not name or not tid:
+            continue
+        out.append({"type_id": tid, "type_name": name,
+                    "type_pid": node.get("pid") or "0"})
+    return out
+
+
 async def _fetch_class_list(client: httpx.AsyncClient, source: dict) -> list[dict]:
-    base = source["api"].split("/at/json")[0].split("?")[0]
-    r = await client.get(base, params={"ac": "list"},
-                         headers={"User-Agent": "Mozilla/5.0"}, timeout=HTTP_TIMEOUT)
-    r.raise_for_status()
-    j = r.json()
+    base = _cms_base(source["api"])
+    # 上游 1.4.32：走 providers.cms_text，GET 被 WAF 拦（403）时自动改 POST 表单；
+    # 兼容 JSON / XML / 其他 CMS 的分类表结构。
+    text = await providers.cms_text(client, base, {"ac": "list"}, timeout=HTTP_TIMEOUT)
+    if not text:
+        raise RuntimeError("class list unavailable")
+    j = _cms_payload(text)
     cls = j.get("class") if isinstance(j, dict) else None
-    return cls if isinstance(cls, list) else []
+    if isinstance(cls, list) and cls:
+        return cls
+    if isinstance(j, dict):
+        cls = cmscompat.find_classes(j)
+        if cls:
+            return cls
+    return _parse_xml_class_list(text)
 
 
 async def _fetch_category_page(client: httpx.AsyncClient, source: dict,
                                type_id, page: int,
                                timeout: float = HTTP_TIMEOUT) -> tuple[list, int]:
     """返回 (本页 vod 列表, 该分类总页数)。"""
-    base = source["api"].split("/at/json")[0].split("?")[0]
+    base = _cms_base(source["api"])
     # 注意：分类深翻不能带 h 参数（部分源加 h 后返回空/pagecount=0）。
-    r = await client.get(base, params={"ac": "detail", "t": type_id, "pg": page},
-                         headers={"User-Agent": "Mozilla/5.0"}, timeout=timeout)
-    r.raise_for_status()
-    j = r.json()
-    if not isinstance(j, dict) or j.get("code") not in (1, "1"):
+    # 上游 1.4.32：ac 由 providers.cms_list 自适应（V8/魔改 detail、CMS10 videolist），
+    # XML 源从 <list pagecount> 属性还原总页数。
+    j = await providers.cms_list(client, base, {"t": type_id, "pg": page},
+                                 timeout=timeout)
+    if not isinstance(j, dict):
+        # 与旧实现（raise_for_status / 非法响应）一致：请求失败抛异常，由调用方按
+        # 抖动处理，绝不当成“该分类已到末页”。
+        raise RuntimeError("category page unavailable")
+    if j.get("code") not in (1, "1", None) and not isinstance(j.get("list"), list):
         return [], 0
-    return (j.get("list") or []), int(j.get("pagecount") or 0)
+    vods = [v for v in (j.get("list") or []) if isinstance(v, dict)]
+    if vods and not any(str(v.get("vod_play_url") or "").strip() for v in vods):
+        try:
+            await providers.fill_play_details(client, base, vods, timeout=timeout)
+        except Exception:
+            pass
+    return vods, int(j.get("pagecount") or 0)
 
 
 class Catalog:

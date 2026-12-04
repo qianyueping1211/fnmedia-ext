@@ -230,7 +230,8 @@ class FindPlayableTests(Base):
         self.assertEqual(got["line"], GOOD["line"])
         self.assertLess(loop.time() - t0, 0.29)  # 串行需 ≥0.3s
         self.assertEqual(set(started), {DEAD["line"], GOOD["line"], SECOND["line"]})
-        self.assertTrue(app._line_is_bad(DEAD))
+        # custom（移植上游 1.4.81）：单次探活失败不再写 5 分钟坏线记忆
+        self.assertFalse(app._line_is_bad(DEAD))
 
     async def test_known_bad_candidates_sink_to_the_end(self):
         app._mark_line_bad(DEAD)

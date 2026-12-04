@@ -20,6 +20,7 @@ _log = logging.getLogger(__name__)
 
 STATE = Path(__file__).resolve().parent.parent / "state" / "douban_hot.json"
 SUBJECTS = "https://movie.douban.com/j/search_subjects"
+CHART_LIST = "https://movie.douban.com/j/chart/top_list"
 TTL = 24 * 3600
 PAGE = 50
 _UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -35,11 +36,10 @@ TAGS: list[tuple[str, str, int, float]] = [
     ("movie", "爱情", 2, 1.0), ("movie", "科幻", 2, 1.0),
     ("movie", "悬疑", 2, 1.0), ("movie", "恐怖", 2, 1.0),
     ("movie", "动画", 2, 1.0), ("movie", "纪录片", 2, 1.0),
-    ("tv", "热门", 8, 3.0), ("tv", "国产剧", 4, 1.5),
-    ("tv", "美剧", 3, 1.2), ("tv", "英剧", 2, 1.0),
-    ("tv", "韩剧", 3, 1.2), ("tv", "日剧", 2, 1.0),
-    ("tv", "港剧", 2, 1.0), ("tv", "日本动画", 3, 1.2),
-    ("tv", "综艺", 3, 1.2), ("tv", "纪录片", 2, 1.0),
+    # 豆瓣 search_subjects 对多数 tv tag（国产剧/美剧/日剧/纪录片/日本动画…）
+    # 已返回空列表，只保留实测可用的；动漫改走分类榜 top_list（type=25 动画）。
+    ("tv", "热门", 10, 3.0), ("tv", "韩剧", 4, 1.2), ("tv", "综艺", 4, 1.2),
+    ("chart", "25", 5, 1.2),
 ]
 
 _lock = threading.Lock()
@@ -103,6 +103,29 @@ def age() -> float:
     return time.time() - _ts if _ts else float("inf")
 
 
+async def _fetch_chart(client: httpx.AsyncClient, type_id: str,
+                       pages: int) -> list[dict]:
+    """豆瓣分类排行榜 top_list（每页 20 条），字段归一成 search_subjects 的 title/id/rate。"""
+    out: list[dict] = []
+    for pg in range(pages):
+        try:
+            r = await client.get(CHART_LIST, params={
+                "type": int(type_id), "interval_id": "100:90", "action": "",
+                "start": pg * 20, "limit": 20},
+                headers={"User-Agent": _UA, "Referer": "https://movie.douban.com/chart",
+                         "Accept": "application/json"}, timeout=10)
+            r.raise_for_status()
+            rows = r.json()
+        except Exception:  # noqa: BLE001
+            break
+        if not isinstance(rows, list) or not rows:
+            break
+        out.extend({"title": x.get("title"), "id": x.get("id"), "rate": x.get("score")}
+                   for x in rows if isinstance(x, dict))
+        await asyncio.sleep(0.4)
+    return out
+
+
 async def _fetch_tag(client: httpx.AsyncClient, typ: str, tag: str,
                      pages: int) -> list[dict]:
     out: list[dict] = []
@@ -152,6 +175,8 @@ async def refresh(force: bool = False) -> bool:
         async with httpx.AsyncClient(follow_redirects=True, trust_env=False) as client:
             async def one(typ, tag, pages, w):
                 async with sem:
+                    if typ == "chart":
+                        return (typ, tag, w, await _fetch_chart(client, tag, pages))
                     return (typ, tag, w, await _fetch_tag(client, typ, tag, pages))
             results = await asyncio.gather(*(one(*t) for t in TAGS))
         table = build(list(results))

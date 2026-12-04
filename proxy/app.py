@@ -847,6 +847,140 @@ def _chart_title_rank(item: dict, brief: dict) -> int:
     return 99
 
 
+# custom: 移植上游 1.4.81「榜单片全源补线」（同名同年、最多 2 并发、30 分钟 TTL）。
+_CHART_FULL_LINES_BUSY: set[str] = set()
+_CHART_FULL_LINES_DONE: dict[str, float] = {}
+_CHART_FULL_LINES_TTL = 1800.0
+# 全源补线与既有 start_fill_lines 同规格：同名同年聚合、最多 2 并发，
+# 不触碰竞速/选线/清单/分片语义，只在后台把健康备用线并进榜单卡线路池。
+_CHART_FULL_LINES_SEM: "asyncio.Semaphore | None" = None
+
+
+def _chart_full_lines_sem() -> asyncio.Semaphore:
+    global _CHART_FULL_LINES_SEM
+    if _CHART_FULL_LINES_SEM is None:
+        _CHART_FULL_LINES_SEM = asyncio.Semaphore(2)
+    return _CHART_FULL_LINES_SEM
+
+
+def _merge_chart_brief_lines(guid: str, keyword: str, briefs: list) -> int:
+    """把同名同年 brief 的线路并入榜单卡当前绑定，返回新增线路数。"""
+    brief = store.get_title_by_guid(guid) or _chart_resolved.get(guid)
+    if not brief:
+        return 0
+    item = chart_cache.get_guid(guid) or {"title": brief.get("title") or keyword,
+                                          "year": brief.get("year") or ""}
+    lines = dict(brief.get("lines") or {})
+    added = 0
+    for b in briefs or []:
+        if not isinstance(b, dict) or not b.get("lines"):
+            continue
+        if _chart_title_rank(item, b) >= 99:
+            continue
+        for lkey, eps in (b.get("lines") or {}).items():
+            play = [e for e in (eps or []) if isinstance(e, dict)
+                    and (e.get("url") or e.get("direct") or e.get("resolve"))]
+            if not play:
+                continue
+            cur = lines.get(lkey)
+            if cur is None or len(play) > len(cur):
+                lines[lkey] = [dict(e) for e in play]
+                added += 1
+    if not added:
+        return 0
+    merged = dict(brief)
+    merged["lines"] = lines
+    try:
+        store.remember_merged([merged])
+    except Exception:  # noqa: BLE001
+        pass
+    _chart_resolved[guid] = merged
+    try:
+        _persist_chart_binding(guid, merged)
+    except Exception:  # noqa: BLE001
+        pass
+    _log.info("榜单全源补线 %s《%s》新增 %d 条线路", guid[:8], keyword, added)
+    return added
+
+
+def _schedule_chart_full_lines(guid: str, keyword: str, *, force: bool = False) -> None:
+    """热门榜单卡绑定成功后的后台「全源补线」（单飞 + TTL 去重，最多 2 并发）。
+
+    背景：榜单首次绑定走 fast_only（快源优先）。快源可能只给出一条“快但脆”的
+    线路（如 jlm3u8 单线），一旦该源抖动/预解析超时，main 抓不到清单、又没有健康
+    备用线可切，表现为“点进去一直不出画面、进度条卡住”。这里补一次全源同名聚合，
+    让健康的备用线路进入线路墙与故障切换候选；不改动默认线、竞速与清单语义。
+    """
+    if not guid or not keyword:
+        return
+    if guid in _CHART_FULL_LINES_BUSY:
+        return
+    _exp = _CHART_FULL_LINES_DONE.get(guid)
+    if not force and _exp and time.time() < _exp:
+        return
+    # 线路已经够用就不补：只给“快源绑定只返回一两条脆线”的榜单片兜底，
+    # 避免对线路充足的片重复全源搜索、压源站。
+    _cur = store.get_title_by_guid(guid) or _chart_resolved.get(guid) or {}
+    if not force and len(_cur.get("lines") or {}) >= 4:
+        return
+    _CHART_FULL_LINES_BUSY.add(guid)
+
+    async def _job():
+        rel = False
+        try:
+            try:
+                await asyncio.wait_for(_chart_full_lines_sem().acquire(), timeout=25)
+                rel = True
+            except Exception:  # noqa: BLE001
+                return
+            briefs = await asyncio.wait_for(
+                _aggregate_briefs(keyword, _CHART_BIND_MAXN, fast_only=False,
+                                  soft_timeout=12.0, include_t4=False,
+                                  refresh=force),
+                timeout=40)
+            added = _merge_chart_brief_lines(guid, keyword, briefs)
+            # 补到了按常规 TTL 记住；一条没补到用短 TTL，下次进线路墙再试。
+            _CHART_FULL_LINES_DONE[guid] = time.time() + (
+                _CHART_FULL_LINES_TTL if added else 300.0)
+        except Exception:  # noqa: BLE001
+            _log.debug("chart-full-lines job failed: %s", guid)
+        finally:
+            _CHART_FULL_LINES_BUSY.discard(guid)
+            if rel:
+                _chart_full_lines_sem().release()
+
+    _bg_task(_job())
+
+
+def _clear_line_bad_for(og: str) -> None:
+    """清掉某部片在该集下的坏线记忆（榜单片抓流失败后重试时用）。"""
+    if not og:
+        return
+    pre = f"{og}|"
+    for k in [k for k in list(_LINE_BAD) if k.startswith(pre)]:
+        _LINE_BAD.pop(k, None)
+
+
+def _kick_chart_full_lines_for(mg: str, *, force: bool = False) -> None:
+    """播放链路上识别出榜单片后，后台补全线路池（并清掉该片误判的坏线）。
+
+    只在 main 抓流失败时调用：让用户下一次重进/重试能看到健康备用线，
+    而不是反复落到同一个死线或永久占位。
+    """
+    try:
+        cg = chart_guid_by_media(mg)
+        if not cg:
+            return
+        item = chart_cache.get_guid(cg) or {}
+        brief = store.get_title_by_guid(cg) or _chart_resolved.get(cg) or {}
+        _clear_line_bad_for(brief.get("online_guid") or "")
+        _clear_line_bad_for(cg)
+        _schedule_chart_full_lines(cg, item.get("title") or brief.get("title") or "",
+                                   force=force)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _chart_binding_matches(guid: str, brief: dict | None) -> bool:
     item = chart_cache.get_guid(guid)
     return bool(item and brief and _chart_title_rank(item, brief) < 99)
@@ -976,11 +1110,14 @@ def start_resolve_chart(guid: str, *, prefetch: bool = False,
         existing = None
     if existing:
         return None
-    if not force and _chart_cooldown_left(guid) > 0:
-        return None
+    # 上游 1.4.84：先复用【在途】绑定任务，再看冷却。若因快源未命中的 45s 短冷却
+    # 直接返回 None，播放页 phwait 会误判“无人解析”并回 1 秒占位清单，播放器卡在
+    # 占位分片循环。在途任务优先级高于冷却。
     fut = _chart_resolving.get(guid)
     if fut is not None:
         return fut
+    if not force and _chart_cooldown_left(guid) > 0:
+        return None
     fut = asyncio.get_event_loop().create_future()
     signature=_visit_source_signature()
     fut.source_signature=signature
@@ -14322,7 +14459,7 @@ async def _find_playable(picked: dict, request: Request,
         if ok:
             found.set()
             return cand
-        _mark_line_bad(cand)
+        # 上游 1.4.81：单次探活失败不写坏线记忆（只是一次采样），照常换下一条。
     return None
 
 
@@ -14641,8 +14778,9 @@ async def _race_fastest(picked: dict, request: Request) -> dict | None:
     for c, _ in ok:
         _LINE_BAD.pop(_line_bad_key(c), None)  # 探活成功，清掉可能的旧坏线标记
     if not ok:
-        for c in cands:
-            _mark_line_bad(c)
+        # 上游 1.4.81：竞速只是 4s 轻量验活，慢源首包 5s+ 很常见。一次全失败不写
+        # 坏线记忆，否则该片所有候选被锁 5 分钟、重试只能回占位；失败画像交给
+        # sourcehealth（连续多次才熔断）。
         return None
 
     def eff(item):
@@ -14919,8 +15057,7 @@ async def _serve_priority_episode(mg: str, picked: dict, request: Request):
             continue
         try:
             if cand is not winner and not await _probe_target(cand, request):
-                _mark_line_bad(cand)
-                continue
+                continue  # 上游 1.4.81：单次探活失败不写坏线记忆
             body = await _get_playlist_cached(mg, cand, request)
             if body is _NOT_HLS:
                 request.state._failover_picked = cand
@@ -14961,7 +15098,9 @@ async def _ensure_playable(picked: dict, request: Request,
     for cand in cands:
         if await _probe_target(cand, request):
             return cand
-        _mark_line_bad(cand)
+        # 上游 1.4.81：单次探活失败只记日志并照常换线，不锁 5 分钟坏线；
+        # 失败画像由 sourcehealth 的连续失败统计负责熔断。
+        _log.warning("线路探活失败，自动换线: %s", cand.get("line"))
     return None
 
 
@@ -15008,8 +15147,30 @@ _PLAYLIST_STALE = 15 * 60.0
 _PLAYLIST_PARTIAL_TTL = 2.0
 
 
+# 上游 1.4.86：清单时长备忘。iOS 进度条取自 play/info、stream 的 duration，首次进
+# 播放页时清单往往还没抓完（duration=0 → 不画进度条，退出重进才有）。把已建清单的
+# EXTINF 总长按「片|线|集」记下，作为 duration 的兜底来源。
+_PLAYLIST_DUR_MEMO: dict[str, int] = {}
+
+
+def _remember_playlist_duration(key: str, body) -> int:
+    try:
+        text = bytes(body).decode("utf-8-sig", "replace") \
+            if isinstance(body, (bytes, bytearray)) else str(body or "")
+        dur = int(sum(float(x) for x in re.findall(r"#EXTINF:([\d.]+)", text)))
+    except Exception:  # noqa: BLE001
+        return 0
+    if dur > 0 and key:
+        _PLAYLIST_DUR_MEMO[key] = dur
+        if len(_PLAYLIST_DUR_MEMO) > 600:
+            for k in list(_PLAYLIST_DUR_MEMO)[:200]:
+                _PLAYLIST_DUR_MEMO.pop(k, None)
+    return dur
+
+
 def _playlist_cache_put(key: str, body: str, champion: bool = False) -> None:
     if "#EXT-X-ENDLIST" in body:
+        _remember_playlist_duration(key, body)
         _PLAYLIST_CACHE[key] = (time.time(), body)
         if champion:
             _CHAMPION_KEYS.add(key)
@@ -15443,10 +15604,13 @@ def _ios_prepare_playlist(mg: str, target: dict, request: Request) -> bool:
 
 
 async def _ios_stream_playlist_meta(mg: str, target: dict, request: Request) -> dict:
-    """只读已就绪的共享清单；pending/失败立即返回，绝不在 stream 等待上游。
+    """只读已就绪的共享清单；不新起上游抓取。
 
     与社区 get_playlist_meta 一致。2.2s 就绪窗口只存在于
     iOS media/range → preset(from=mr) → main(ph=1)。
+    上游 1.4.86：iOS 首次进播放页时播放器先取 stream，清单多半还在 play/info 预热出的
+    在途任务里。这里只【等待已在途任务】不超过 1.5s（不新开抓取），并用时长备忘兜底，
+    让首进也有进度条。
     """
     if not _ios_prepare_playlist(mg, target, request):
         return {}
@@ -15464,17 +15628,27 @@ async def _ios_stream_playlist_meta(mg: str, target: dict, request: Request) -> 
                 body = fut.result()
             except Exception:
                 body = None
+        elif fut is not None and not fut.cancelled():
+            try:
+                body = await asyncio.wait_for(asyncio.shield(fut), 1.5)
+            except Exception:  # noqa: BLE001
+                body = None
     if isinstance(body, (bytes, bytearray)):
         text = bytes(body).decode("utf-8-sig", "replace")
     elif isinstance(body, str):
         text = body
     else:
-        return {}
+        memo = int(_PLAYLIST_DUR_MEMO.get(key) or 0)
+        return {"duration": memo} if memo > 0 else {}
     if not _playlist_has_segment(text):
         return {}
     duration = int(sum(float(v) for v in
                        re.findall(r"#EXTINF:([\d.]+)", text)))
-    return {"duration": max(1, duration)} if duration > 0 else {}
+    if duration > 0:
+        _PLAYLIST_DUR_MEMO[key] = duration
+        return {"duration": max(1, duration)}
+    memo = int(_PLAYLIST_DUR_MEMO.get(key) or 0)
+    return {"duration": memo} if memo > 0 else {}
 
 
 # preset 菜单预热线：飞牛播放器拿到多线路 master 后，会在【起播前】对每条变体串行预取
@@ -16228,7 +16402,7 @@ def _cached_sibling_playlist(picked: dict, *, prefer: str | None = None):
     return pref if pref is not None else best
 
 
-@app.get(f"{ONLINE_PREFIX}/{{mg}}/main.m3u8")
+@app.api_route(f"{ONLINE_PREFIX}/{{mg}}/main.m3u8", methods=["GET", "HEAD"])
 async def hls_main(mg: str, request: Request):
     return await _hls_main_impl(mg, request)
 
@@ -16272,7 +16446,9 @@ async def _hls_main_impl(mg: str, request: Request):
             # 外层用 8s 硬顶仅防永久挂死），不再用 2.4s 提前回占位——绑定后紧接着的
             # 竞速+建清单一次返回真片，正是 0.2.17 秒播体验的来源。
             try:
-                await asyncio.wait_for(resolve_chart(og, force=force), timeout=8.0)
+                # 上游 1.4.84：冷榜单片全源绑定实测 12~29s，8s 硬顶会在绑定完成前回
+                # 1 秒占位清单；放宽到 12s 覆盖多数冷片，仍超时回占位由后台继续绑定。
+                await asyncio.wait_for(resolve_chart(og, force=force), timeout=12.0)
             except Exception:
                 pass
         if not (_pick_episode(mg, request)
@@ -16486,6 +16662,9 @@ async def _hls_main_impl(mg: str, request: Request):
                     request.state._failover_picked = alt
                     body = await _get_playlist_cached(mg, _p, request)
         if body is None:
+            # 上游 1.4.81：榜单片抓流失败 → 后台补全线路池并清掉该片误判的坏线，
+            # 用户重试/重进时才有健康备用线可切。
+            _kick_chart_full_lines_for(mg, force=True)
             # v0.2.42：普通 CMS 抓流失败直接报错，不返回假 HLS 造成无限占位；
             # 加固/爬虫等慢源仍保留占位自愈通道。
             if _is_slow_line(_p):
@@ -16527,6 +16706,7 @@ async def _hls_main_impl(mg: str, request: Request):
         _sk = sourcehealth.source_key_of(_p.get("line"), _p)
         if _sk:
             sourcehealth.record(_sk, True)
+        _LINE_BAD.pop(_line_bad_key(_p), None)  # 上游 1.4.81：真清单已建好，该线恢复可用
         return _m3u8_resp(body, request, {"Cache-Control": "no-cache"})
 
     # 起播策略（复刻 v0.2.17 的秒播语义）：
@@ -16627,15 +16807,71 @@ def _placeholder_master_response(idx: int = 0, mg: str = "",
     return response
 
 
+# 上游 1.4.85：分片 HEAD 支持
+_SEG_HEAD_TIMEOUT = 12.0
+
+
+async def _seg_head_response(request: Request, src_url: str,
+                             fwd: dict | None = None,
+                             media_type: str = "video/mp2t") -> Response:
+    """HLS 分片 HEAD 探测。
+
+    iOS「播放缓存」/ AVAssetDownloadTask 下载前会先发 HEAD 取分片长度，而多数
+    CDN/资源站对分片 HEAD 返回 405/502；此前没有 HEAD 路由，请求落到官方透传
+    兜底直接 502，iOS 端就报 “http error”。这里改用 Range: bytes=0-0 的 GET
+    探测响应头，只回长度/类型，不回实体，保证下载器能正常预检。
+    """
+    probe = {k: v for k, v in (fwd or {}).items()
+             if str(k).lower() not in ("range", "if-range", "if-none-match")}
+    probe["Range"] = "bytes=0-0"
+    base = {"Content-Type": media_type, "Accept-Ranges": "bytes",
+            "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*"}
+    try:
+        r = await ext_get_stream_retry(request, src_url, probe, tries=2,
+                                       timeout=_SEG_HEAD_TIMEOUT)
+    except Exception:  # noqa: BLE001
+        # 探测失败也不回 5xx：HEAD 只用于估算长度，回 200 + 无长度比 502 更稳。
+        return Response(status_code=200, headers=dict(base))
+    try:
+        total = None
+        cr = r.headers.get("content-range") or ""
+        if cr and "/" in cr:
+            tail = cr.rsplit("/", 1)[1].strip()
+            if tail.isdigit():
+                total = int(tail)
+        if total is None and r.status_code == 200:
+            cl = r.headers.get("content-length") or ""
+            if cl.isdigit():
+                total = int(cl)
+        ctype = r.headers.get("content-type") or media_type
+    finally:
+        try:
+            await r.aclose()
+        except Exception:
+            pass
+    h = dict(base)
+    h["Content-Type"] = ctype
+    resp = Response(status_code=200, headers=h)
+    if total is not None:
+        # Starlette 会用空 body 覆盖 Content-Length，这里在构造后回写真实实体长度：
+        # HEAD 语义不发送 body，客户端只读头，属标准行为。
+        resp.headers["Content-Length"] = str(total)
+    return resp
+
+
 def _segment_response_headers(request: Request, headers, drop=None) -> dict:
     """iOS 分片按社区已验证契约收敛响应头，其它端保持原有透传。"""
     if _client_of(request).kind != clientmod.IOS:
         return _safe_response_headers(headers, drop)
     blocked = {str(k).lower() for k in (drop or set())}
+    # 上游 1.4.85：键名统一为规范大小写。此前输出小写 content-type，调用方再
+    # setdefault("Content-Type") 就会发两条同名头，严格播放器（iOS）直接判 http error。
+    canon = {"content-type": "Content-Type", "content-range": "Content-Range",
+             "accept-ranges": "Accept-Ranges", "etag": "ETag"}
     out = {}
     for name in ("content-type", "content-range", "accept-ranges", "etag"):
         if name not in blocked and headers.get(name):
-            out[name] = headers[name]
+            out[canon[name]] = headers[name]
     out["Access-Control-Allow-Origin"] = "*"
     out["Cache-Control"] = "public, max-age=3600"
     # 新版 iOS mediaserverd 长时间占用分片连接；与社区修复一致，用完即关。
@@ -16693,7 +16929,7 @@ async def placeholder_ts(mg: str, request: Request):
     return _placeholder_ts_response(request)
 
 
-@app.get(f"{ONLINE_PREFIX}/{{mg}}/seg")
+@app.api_route(f"{ONLINE_PREFIX}/{{mg}}/seg", methods=["GET", "HEAD"])
 async def hls_seg(mg: str, request: Request):
     u = request.query_params.get("u", "")
     if not u:
@@ -16772,6 +17008,8 @@ async def hls_seg(mg: str, request: Request):
         for name in ("if-range", "if-none-match"):
             if request.headers.get(name):
                 fwd[name] = request.headers[name]
+    if request.method == "HEAD":
+        return await _seg_head_response(request, src_url, fwd)
     is_decrypt = request.query_params.get("dec") == "1"
     _need_pan_cookie = _host.endswith("drive.quark.cn") or _host.endswith(".quark.cn") \
         or _host.endswith(".uc.cn")
@@ -16815,6 +17053,10 @@ async def hls_seg(mg: str, request: Request):
     _presniff = None
     _presniff_body = None
     _presniff_unwrapped = False
+    # 上游 1.4.85：iOS 播放缓存/离线下载要求分片响应带确定的 Content-Length；
+    # 流式直发只能 chunked，iOS 会报 http error。iOS 统一走缓冲路径补齐长度。
+    if _can_stream and _client_of(request).kind == clientmod.IOS:
+        _can_stream = False
     if _can_stream and _client_of(request).kind == clientmod.IOS:
         # 响应头必须在首字节前确定：iOS 先嗅探首块，PNG 则收齐剥壳后按新实体
         # 返回；普通 TS 保留上游 Range/ETag/Content-Length 并继续流式发送。
@@ -16980,7 +17222,7 @@ async def hls_seg(mg: str, request: Request):
     return Response(content=body, status_code=decrypt_resp_status, headers=h)
 
 
-@app.get(f"{ONLINE_PREFIX}/{{mg}}/hls")
+@app.api_route(f"{ONLINE_PREFIX}/{{mg}}/hls", methods=["GET", "HEAD"])
 async def hls_compact(mg: str, request: Request):
     """紧凑分片：清单只带 r=<注册表ID>&i=<序号>，真实 CDN（夸克/UC 等）地址留
     在服务端。用于签名分片超长、清单过大的转码 HLS，规避外网网关 URL/体积限制。"""
@@ -17054,13 +17296,13 @@ async def _serve_hls_short(mg: str | None, sid: str, request: Request):
     return await hls_compact(mapped_mg, forwarded)
 
 
-@app.get(f"{ONLINE_PREFIX}/seg/{{sid}}.ts")
+@app.api_route(f"{ONLINE_PREFIX}/seg/{{sid}}.ts", methods=["GET", "HEAD"])
 async def hls_short_seg_root(sid: str, request: Request):
     """社区新版 iOS 契约：目标 guid 仅保存在服务端短 ID 映射中。"""
     return await _serve_hls_short(None, sid, request)
 
 
-@app.get(f"{ONLINE_PREFIX}/{{mg}}/seg/{{sid}}.ts")
+@app.api_route(f"{ONLINE_PREFIX}/{{mg}}/seg/{{sid}}.ts", methods=["GET", "HEAD"])
 async def hls_short_seg(mg: str, sid: str, request: Request):
     """兼容本轮改动前已经下发的带 guid 短链。"""
     return await _serve_hls_short(mg, sid, request)
@@ -18439,6 +18681,132 @@ async def ext_source_loose(request: Request):
 
 
 
+
+
+# custom: 移植上游 1.4.82「红果短剧」一键部署（Docker 容器 + 本机解析服务 + 源登记 +
+# 独立媒体库）。不移植短剧海报墙（1.4.83，含二级线路墙）。
+def _ensure_hongguo_source() -> dict:
+    """部署回调：幂等登记红果 CMS，不重复创建，不在工作线程调用 asyncio。"""
+    import hongguo_deploy as _hg
+    api = _hg.RESOLVER_API
+    sid = config.make_custom_id(api)
+    cur = next((s for s in config.all_sources()
+                if s["id"] == sid or s.get("api") in
+                (api, _hg.LEGACY_RESOLVER_API)), None)
+    if cur is None:
+        ok, info = config.add_source(_hg.HONGGUO_SOURCE_NAME, api, True, True)
+        if not ok:
+            raise RuntimeError(info or "红果源登记失败")
+        sid = info
+        cur = next(s for s in config.all_sources() if s["id"] == sid)
+    elif cur.get("api") == _hg.LEGACY_RESOLVER_API:
+        # 历史错误地写死了部署者 IP；一次性迁移到本机 resolver 地址。
+        ok, info = config.update_source(cur["id"], api=api)
+        if not ok:
+            raise RuntimeError(info or "红果源地址迁移失败")
+        sid = info
+        cur = next(s for s in config.all_sources() if s["id"] == sid)
+    sid = cur["id"]
+    if not cur.get("enabled"):
+        config.save({"sources": [dict(s, enabled=True) if s["id"] == sid else s
+                                 for s in config.all_sources()]})
+    if not cur.get("standalone"):
+        config.set_standalone(sid, True)
+    config.load()
+    _search_cache.clear(); _AGG_CACHE.clear()
+    return {"id": sid, "api": api}
+
+
+async def _wait_for_hongguo_library(sid: str, timeout: float = 120.0) -> bool:
+    """等待独立库路由完成并实际取到条目；不能仅凭源已登记就报 ready。"""
+    deadline = time.monotonic() + timeout
+    while True:
+        if catalog.standalone_available(sid):
+            rows, _total = await catalog.standalone_window(sid, 0, 1)
+            if rows:
+                return True
+        if time.monotonic() >= deadline:
+            return False
+        if catalog._refreshing:
+            await asyncio.sleep(0.5)
+        else:
+            # refresh_routes 会替换全量路由；每次完成后再验独立库实际窗口。
+            await catalog.refresh_routes(config.enabled_sources())
+
+
+def _ensure_hongguo_source_and_library(loop) -> dict:
+    """部署工作线程回调：登记源并跨线程等待主事件循环建成真实媒体库。"""
+    info = _ensure_hongguo_source()
+    future = asyncio.run_coroutine_threadsafe(
+        _wait_for_hongguo_library(info["id"]), loop)
+    if not future.result(timeout=150):
+        raise RuntimeError("红果媒体库建库失败：源已登记，但独立库暂无可取内容")
+    return info
+
+
+@app.get("/v/api/ext/hongguo/status")
+async def ext_hongguo_status(request: Request):
+    import hongguo_deploy as _hg
+    data = await netutil.run_blocking_source(_hg.status)
+    cur = next((s for s in config.all_sources()
+                if s.get("api") in (_hg.RESOLVER_API, _hg.LEGACY_RESOLVER_API)), None)
+    data["source"] = {
+        "registered": bool(cur), "id": (cur or {}).get("id", ""),
+        "enabled": bool((cur or {}).get("enabled")),
+        "standalone": bool((cur or {}).get("standalone")),
+    }
+    data["library_ready"] = bool(cur and catalog.standalone_available(cur["id"]))
+    data["library_message"] = ("独立媒体库可用" if data["library_ready"]
+                                else "独立媒体库尚未建立或暂无内容")
+    return {"code": 0, "msg": "", "data": data}
+
+
+@app.post("/v/api/ext/hongguo/deploy")
+async def ext_hongguo_deploy(request: Request):
+    import hongguo_deploy as _hg
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    image = (body.get("image") or "").strip() or None
+    pre = await netutil.run_blocking_source(_hg.docker_preflight)
+    if not pre["ok"]:
+        return JSONResponse({"code": 400, "msg": pre["message"]}, status_code=400)
+    loop = asyncio.get_running_loop()
+    job = await netutil.run_blocking_source(
+        _hg.start_deploy,
+        lambda: _ensure_hongguo_source_and_library(loop), image)
+    return {"code": 0, "msg": "已开始部署", "data": job}
+
+
+@app.post("/v/api/ext/hongguo/repair")
+async def ext_hongguo_repair(request: Request):
+    """一键修复：不重新拉镜像，修复容器/解析/登记/建库。"""
+    import hongguo_deploy as _hg
+    pre = await netutil.run_blocking_source(_hg.docker_preflight)
+    if not pre["ok"]:
+        return JSONResponse({"code": 400, "msg": pre["message"]}, status_code=400)
+    loop = asyncio.get_running_loop()
+    job = await netutil.run_blocking_source(
+        _hg.start_repair, lambda: _ensure_hongguo_source_and_library(loop))
+    return {"code": 0, "msg": "已开始修复", "data": job}
+
+
+@app.get("/v/api/ext/hongguo/diagnose")
+async def ext_hongguo_diagnose(request: Request):
+    """分阶段诊断 + 播放自检 + 媒体库状态，给出可读结论。"""
+    import hongguo_deploy as _hg
+    data = await netutil.run_blocking_source(_hg.diagnose)
+    cur = next((s for s in config.all_sources()
+                if s.get("api") in (_hg.RESOLVER_API, _hg.LEGACY_RESOLVER_API)), None)
+    library_ready = bool(cur and catalog.standalone_available(cur["id"]))
+    data["source_registered"] = bool(cur)
+    data["library_ready"] = library_ready
+    if cur and not library_ready:
+        data["ok"] = False
+        data["summary"] = (data.get("summary", "") +
+                           " 独立媒体库尚未建成，可点击一键修复重建。").strip()
+    return {"code": 0, "msg": "", "data": data}
 
 
 @app.post("/v/api/ext/source/delete")

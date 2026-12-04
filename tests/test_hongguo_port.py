@@ -1,0 +1,66 @@
+"""custom: 移植上游 1.4.82 红果短剧一键部署（不含海报墙）。"""
+import asyncio
+import json
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from starlette.requests import Request
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "proxy"))
+import app  # noqa: E402
+import hongguo_deploy  # noqa: E402
+
+
+def req(path, method="GET"):
+    return Request({"type": "http", "method": method, "path": path, "query_string": b"",
+                    "headers": [], "app": app.app, "state": {}})
+
+
+class HongguoTests(unittest.TestCase):
+    def test_status_without_docker(self):
+        with patch.object(hongguo_deploy.shutil, "which", return_value=None):
+            d = hongguo_deploy.status()
+        self.assertFalse(d["docker_available"])
+        self.assertIn("Docker", d["preflight_message"])
+        self.assertFalse(d["container"]["running"])
+
+    def test_resolver_home_not_author_path(self):
+        self.assertNotIn("Ai工作区", str(hongguo_deploy.RESOLVER_HOME))
+
+    def test_assets_shipped(self):
+        root = Path(hongguo_deploy.ASSETS)
+        for rel in ("server.py", "resolver/drivers/hongguo_web.py", "sites/hongguo_web.json",
+                    "resolver/registry_standalone.py"):
+            self.assertTrue((root / rel).is_file(), rel)
+
+    def test_status_endpoint_reports_source(self):
+        fake = {"docker_available": True, "container": {}, "deploy": {}}
+        with patch.object(hongguo_deploy, "status", return_value=dict(fake)), \
+                patch.object(app.config, "all_sources", return_value=[
+                    {"id": "x", "api": hongguo_deploy.RESOLVER_API, "enabled": True,
+                     "standalone": True}]), \
+                patch.object(app.catalog, "standalone_available", return_value=True):
+            r = asyncio.run(app.ext_hongguo_status(req("/v/api/ext/hongguo/status")))
+        d = r["data"]
+        self.assertTrue(d["source"]["registered"] and d["source"]["standalone"])
+        self.assertTrue(d["library_ready"])
+
+    def test_deploy_refuses_without_docker(self):
+        with patch.object(hongguo_deploy, "docker_preflight",
+                          return_value={"ok": False, "message": "未检测到 Docker"}), \
+                patch.object(hongguo_deploy, "start_deploy") as sd:
+            r = asyncio.run(app.ext_hongguo_deploy(req("/v/api/ext/hongguo/deploy", "POST")))
+        self.assertEqual(r.status_code, 400)
+        sd.assert_not_called()
+
+    def test_admin_page_present(self):
+        import admin_ui
+        html = [v for v in vars(admin_ui).values() if isinstance(v, str) and "page-hongguo" in v][0]
+        self.assertIn('data-page="hongguo"', html)
+        self.assertNotIn("/v/api/ext/hongguo/wall", html)
+
+
+if __name__ == "__main__":
+    unittest.main()

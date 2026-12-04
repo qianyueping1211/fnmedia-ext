@@ -1,0 +1,11 @@
+{
+  "id": "hongguo_web",
+  "name": "红果短剧(Web容器)",
+  "driver": "hongguo_web",
+  "enabled": true,
+  "base": "http://127.0.0.1:8787",
+  "source": "hongguo",
+  "quality": "auto",
+  "page_size": 24,
+  "timeout": 30
+}

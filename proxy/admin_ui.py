@@ -299,6 +299,7 @@ pre.log{max-height:240px;overflow:auto;background:#211f1b;color:#e9e4dc;border-r
       <div class="nav-group-label">片源</div>
       <button class="nav-item" data-page="sources"><svg class="icon" viewBox="0 0 24 24"><path d="M4 18a8 8 0 0 1 16 0M7 18a5 5 0 0 1 10 0M10 18a2 2 0 0 1 4 0M12 18v3"/></svg>资源站</button>
       <button class="nav-item" data-page="importsub"><svg class="icon" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg>订阅与 JS 源</button>
+      <button class="nav-item" data-page="hongguo"><svg class="icon" viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M10 9.5v5l4-2.5z"/></svg>红果短剧</button>
       <div class="nav-group-label">播放与搜索</div>
       <button class="nav-item" data-page="playback"><svg class="icon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="m10 9 5 3-5 3zM8 22h8"/></svg>播放设置</button>
       <button class="nav-item" data-page="search"><svg class="icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>搜索设置</button>
@@ -820,6 +821,40 @@ pre.log{max-height:240px;overflow:auto;background:#211f1b;color:#e9e4dc;border-r
     </section>
 
     <!-- ============ 关于与更新 ============ -->
+    <!-- custom: 移植上游 1.4.82 红果短剧（部署与独立媒体库入口） -->
+    <section class="page" id="page-hongguo">
+      <h2 class="page-title">红果短剧</h2>
+      <p class="page-desc">在 NAS 上部署 hongguo-web 容器与解析服务，并登记为飞牛影视左侧的「红果短剧」独立媒体库。需要先在飞牛应用中心装好 Docker。容器与数据卷可重复复用，不会覆盖其它站点配置。</p>
+      <div class="card">
+        <div class="card-title">运行状态 <span class="pill off" id="hgOverall">检测中</span></div>
+        <div class="stack">
+          <div class="row" style="justify-content:space-between"><span class="muted">Docker 环境</span><span id="hgDocker">-</span></div>
+          <div class="row" style="justify-content:space-between"><span class="muted">容器</span><span id="hgContainer">-</span></div>
+          <div class="row" style="justify-content:space-between"><span class="muted">容器健康</span><span id="hgHealth">-</span></div>
+          <div class="row" style="justify-content:space-between"><span class="muted">解析服务</span><span id="hgResolver">-</span></div>
+          <div class="row" style="justify-content:space-between"><span class="muted">源登记</span><span id="hgSource">-</span></div>
+          <div class="row" style="justify-content:space-between"><span class="muted">独立媒体库</span><span id="hgLibrary">-</span></div>
+        </div>
+        <div class="hint" id="hgHint">正在读取红果容器状态…</div>
+        <div class="btn-row">
+          <button class="primary small" id="hgDeployBtn" onclick="hongguoDeploy()">一键部署 / 开放入口</button>
+          <button class="small" id="hgRepairBtn" onclick="hongguoRepair()">一键修复</button>
+          <button class="small" onclick="hongguoDiagnose()">分阶段诊断</button>
+          <button class="small" onclick="loadHongguo()">刷新状态</button>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-title">部署参数</div>
+        <label class="field"><span>镜像地址（留空 = 默认 ghcr.io/kid941005/hongguo-web:latest）</span>
+          <input type="text" id="hgImage" placeholder="ghcr.io/kid941005/hongguo-web:latest"/></label>
+        <div class="hint">ghcr.io 不可达时会自动尝试镜像加速；自定义镜像按给定地址拉取。首次部署需下载镜像，耗时取决于网络。</div>
+      </div>
+      <div class="card">
+        <div class="card-title">诊断结果</div>
+        <div class="stack" id="hgDiag"><div class="muted">尚未诊断，点击上方「分阶段诊断」。</div></div>
+      </div>
+    </section>
+
     <section class="page" id="page-about">
       <h2 class="page-title">关于与更新</h2>
       <div class="card">
@@ -891,6 +926,7 @@ pre.log{max-height:240px;overflow:auto;background:#211f1b;color:#e9e4dc;border-r
 
 <div class="more-menu" id="moreNav">
   <button class="nav-item" data-page="importsub"><svg class="icon" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg>订阅与 JS 源</button>
+  <button class="nav-item" data-page="hongguo"><svg class="icon" viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M10 9.5v5l4-2.5z"/></svg>红果短剧</button>
   <button class="nav-item" data-page="search"><svg class="icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>搜索设置</button>
   <button class="nav-item" data-page="network"><svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/></svg>网络与代理</button>
   <button class="nav-item" data-page="data"><svg class="icon" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v7c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12v7c0 1.7 3.6 3 8 3s8-1.3 8-3v-7"/></svg>数据与维护</button>
@@ -1033,6 +1069,81 @@ async function toggleTakeover(el){
 }
 
 /* ---------- 页面切换 ---------- */
+/* ---------- 红果短剧 ---------- */
+let HG_TIMER=null;
+function hgPill(id,ok,text){const el=$(id);if(!el)return;el.textContent=text;el.className="pill "+(ok?"on":"off");}
+function hgLine(id,text,ok){const el=$(id);if(!el)return;el.textContent=text;el.className=ok===false?"pill off":(ok?"pill on":"");}
+function hgStageName(s){return ({prepare:"准备环境",pulling:"拉取镜像",starting:"启动容器",waiting_health:"等待容器健康",installing_resolver:"安装解析驱动",registering:"登记源并建库",ready:"完成",idle:"空闲"})[s]||s||"处理中";}
+async function loadHongguo(){
+  try{
+    const r=await jget("/v/api/ext/hongguo/status");const d=(r&&r.data)||{};
+    const ct=d.container||{},st=d.source||{},job=d.deploy||{};
+    hgLine("hgDocker",d.docker_available?"可用":"不可用",d.docker_available);
+    hgLine("hgContainer",ct.exists?(ct.status||(ct.running?"运行中":"未运行")):"未部署",!!ct.running);
+    hgLine("hgHealth",d.healthy?(d.health_message||"正常"):(d.health_message||"未通过"),d.healthy);
+    hgLine("hgResolver",d.resolver_ready?"就绪":(d.resolver_message||"未就绪"),d.resolver_ready);
+    hgLine("hgSource",st.registered?((st.enabled?"已启用":"已登记未启用")+(st.standalone?" · 独立库":"")):"未登记",st.registered);
+    hgLine("hgLibrary",d.library_ready?(d.library_message||"可用"):(d.library_message||"未建立"),d.library_ready);
+    const all=!!(d.healthy&&d.resolver_ready&&st.registered&&d.library_ready);
+    hgPill("hgOverall",all,all?"已开放":(job.running?("部署中 · "+hgStageName(job.stage)):"待开放"));
+    const hint=$("hgHint");
+    if(hint){
+      if(job.running){hint.textContent="正在执行："+hgStageName(job.stage)+"…（可离开本页，任务在后台继续）";}
+      else if(job.error){hint.textContent="上次部署失败："+job.error;}
+      else if(!d.docker_available){hint.textContent=d.preflight_message||"Docker 未就绪，请先在飞牛应用中心安装并启动 Docker。";}
+      else if(!st.registered){hint.textContent="容器已就绪但尚未登记为媒体库，点击「一键部署 / 开放入口」完成登记建库。";}
+      else if(!d.library_ready){hint.textContent="源已登记，独立媒体库暂无内容，可点击「一键修复」重建。";}
+      else{hint.textContent="红果短剧已在飞牛影视左侧媒体库开放，可直接进入观看。";}
+    }
+    const db=$("hgDeployBtn");if(db)db.disabled=!!job.running;
+
+    const rb=$("hgRepairBtn");if(rb)rb.disabled=!!job.running;
+    return d;
+  }catch(e){
+    hgPill("hgOverall",false,"读取失败");
+    const hint=$("hgHint");if(hint)hint.textContent="读取状态失败："+e.message;
+    return null;
+  }
+}
+function hgWatch(){
+  clearInterval(HG_TIMER);
+  HG_TIMER=setInterval(async()=>{
+    const d=await loadHongguo();
+    if(!d||!(d.deploy||{}).running){
+      clearInterval(HG_TIMER);HG_TIMER=null;
+      if(d)toast(d.library_ready?"红果短剧已开放":"部署已结束，请查看状态");
+    }
+  },2500);
+}
+async function hongguoRun(path,label,body){
+  try{
+    toast(label+"…");
+    const r=await jpost(path,body||{});
+    if(!r||r.code!==0){alert((r&&r.msg)||"请求失败");return;}
+    await loadHongguo();hgWatch();
+  }catch(e){alert(label+"失败："+e.message);}
+}
+function hongguoDeploy(){
+  const box=$("hgImage"),img=((box&&box.value)||"").trim();
+  if(!confirm("将部署/复用 hongguo-web 容器，并登记为飞牛影视左侧的「红果短剧」独立媒体库。首次部署需拉取镜像，可能耗时数分钟。继续吗？"))return;
+  hongguoRun("/v/api/ext/hongguo/deploy","已开始部署",{image:img});
+}
+function hongguoRepair(){
+  if(!confirm("将修复红果容器与解析服务，并重新登记源和独立媒体库（不重新拉取镜像）。继续吗？"))return;
+  hongguoRun("/v/api/ext/hongguo/repair","已开始修复");
+}
+async function hongguoDiagnose(){
+  const box=$("hgDiag");if(box)box.innerHTML='<div class="muted sm">诊断中…</div>';
+  try{
+    const r=await jget("/v/api/ext/hongguo/diagnose");const d=(r&&r.data)||{};const steps=d.steps||[];
+    if(box){
+      box.innerHTML=steps.map(function(s){
+        return '<div class="row"><span class="muted">'+esc(s.name)+'</span><span class="pill '+(s.ok?"on":"off")+'">'+esc(s.ok?"正常":(s.message||"异常"))+'</span></div>';
+      }).join("")+'<div class="hint">'+esc(d.summary||"")+'</div>';
+    }
+  }catch(e){if(box)box.innerHTML='<div class="hint">诊断失败：'+esc(e.message)+'</div>';}
+  loadHongguo();
+}
 async function switchPage(page){
   $$(".page").forEach(el=>el.classList.toggle("active",el.id==="page-"+page));
   $$("[data-page]").forEach(el=>el.classList.toggle("active",el.dataset.page===page));
@@ -1041,6 +1152,7 @@ async function switchPage(page){
   window.scrollTo(0,0);
   if(page!=="overview")stopLivePoll();
   if(page==="overview"){renderOverview();startLivePoll();}
+  if(page==="hongguo")loadHongguo();
   if(page==="library"){
     Promise.all([loadLibs(),loadAccounts()]).then(()=>{
       renderLibrary();renderLibManage();renderAcl();
