@@ -23,7 +23,11 @@ import threading
 import time
 from pathlib import Path
 
+import logging
+
 import httpx
+
+_log = logging.getLogger(__name__)
 
 try:
     import config as _config
@@ -685,6 +689,58 @@ def _launch_transient_updater(pkg: Path, target_version: str) -> None:
     time.sleep(1.5)
 
 
+def _try_appcenter_upgrade(pkg_path: Path, info: dict, ac=None) -> bool:
+    """交给飞牛应用中心升级。返回 True 表示已由应用中心处理（成功提交或明确失败）；
+    False 表示本机接口不可用，调用方回退热替换。"""
+    import appcenter
+    ac = ac or appcenter.AppCenter()
+    try:
+        target = appcenter.manifest_version(info.get("version") or "")
+        ac.available()
+        payload = ac.stage(pkg_path, target)
+    except (appcenter.Unavailable, ValueError) as exc:
+        _log.info("appcenter upgrade unavailable, fallback hot replace: %s", exc)
+        return False
+
+    def _progress(msg: str) -> None:
+        with _LOCK:
+            _STATE["progress"] = msg
+        _persist()
+
+    def _task(task_id: str) -> None:
+        with _LOCK:
+            _STATE["appcenter_task"] = task_id
+        _persist()
+
+    with _LOCK:
+        _STATE.update(status="installing", started_at=time.time(),
+                      updated_version=info.get("version") or "",
+                      progress="已交给飞牛应用中心升级（服务将短暂重启）…",
+                      installed_path=str(pkg_path), method="appcenter")
+    _persist()
+    try:
+        task_id = ac.submit(payload, _progress)
+        _task(task_id)
+        _progress("飞牛应用中心正在升级（服务将短暂重启）…")
+        # 升级会停掉本服务：通常本线程在这里随服务结束，重启后按版本号核对结果。
+        ac.wait(payload, task_id, _progress, _task)
+        _progress("飞牛应用中心升级完成，等待服务重启确认…")
+    except appcenter.Unavailable as exc:
+        # 提交前发现需要向导/无法确认安装卷：任务没有提交，回退热替换
+        _log.info("appcenter upgrade not submitted, fallback hot replace: %s", exc)
+        return False
+    except appcenter.AppCenterError as exc:
+        # 应用中心明确拒绝/失败：没有装任何东西，允许重新发起（不留禁止重试的标记）
+        with _LOCK:
+            _STATE.update(status="error", progress=f"更新失败：{exc}",
+                          last_error=str(exc), finished_at=time.time())
+        _persist()
+    except Exception as exc:  # noqa: BLE001
+        # 连不上应用中心、无法确认结果：保持“安装中”，由版本核对或超时（转失败）收尾
+        _log.info("appcenter upgrade outcome unknown: %r", exc)
+    return True
+
+
 def _blocking_install(info: dict, binp: str) -> None:
     tmp_dir = Path("/tmp/fnmedia-update")
     try:
@@ -712,12 +768,24 @@ def _blocking_install(info: dict, binp: str) -> None:
         else:
             raise RuntimeError("Release 缺少 sha256 校验附件，已中止")
 
+        # 清掉上一次热替换留下的结果标记，避免把旧的 OK 当成本次结果。
+        try:
+            _APPLY_RESULT_FILE.unlink(missing_ok=True)
+        except Exception:  # noqa: BLE001
+            pass
+
+        # custom: 优先交给飞牛应用中心升级（应用中心显示的版本随之更新）；
+        # 本机没有可用接口时回退到下方的热替换。
+        if _try_appcenter_upgrade(pkg_path, info):
+            return
+
         with _LOCK:
             _STATE["status"] = "installing"
             _STATE["started_at"] = time.time()
             _STATE["updated_version"] = info.get("version") or ""
             _STATE["progress"] = "正在应用更新（服务将短暂重启）…"
             _STATE["installed_path"] = str(pkg_path)
+            _STATE["method"] = "hot"
         _persist()
 
         # 走自包含的瞬态系统单元完成热替换（systemd-run，独立于本服务的 cgroup，

@@ -10,6 +10,14 @@ if [ -f "${BACKUP_DIR}/state.tar.gz" ]; then
     || fnmedia_fail "恢复播放记录/资源缓存失败：${BACKUP_DIR}/state.tar.gz"
 fi
 
+# custom: 恢复用户本地资产（与插件内热替换的恢复方式一致）
+for _b in assets.tar.gz localjson.tar.gz; do
+  if [ -f "${BACKUP_DIR}/${_b}" ]; then
+    tar -xzf "${BACKUP_DIR}/${_b}" -C "${FNMEDIA_REPO_DIR}" >> "${FNMEDIA_LOG}" 2>&1 || true
+  fi
+done
+chmod 755 "${FNMEDIA_REPO_DIR}"/packaging/fpk/cmd/* "${FNMEDIA_REPO_DIR}"/deploy/*.sh 2>/dev/null || true
+
 cd "${FNMEDIA_REPO_DIR}" || fnmedia_fail "无法进入应用目录"
 # 依赖：venv 缺失或核心包 import 失败时统一引导（离线 wheelhouse 优先、国内镜像兜底）。
 need_deps=1
