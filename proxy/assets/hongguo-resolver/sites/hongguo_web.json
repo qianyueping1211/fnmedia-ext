@@ -1,6 +1,6 @@
 {
   "id": "hongguo_web",
-  "name": "红果短剧(Web容器)",
+  "name": "红果短剧",
   "driver": "hongguo_web",
   "enabled": true,
   "base": "http://127.0.0.1:38787",

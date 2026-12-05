@@ -719,8 +719,8 @@ def _folder_source_alias() -> dict[str, str]:
         return alias
     try:
         import hongguo_deploy as _hg
-        alias.setdefault(_hg.HONGGUO_SOURCE_NAME,
-                         config.make_custom_id(_hg.RESOLVER_API))
+        for _n in (_hg.HONGGUO_SOURCE_NAME,) + tuple(_hg.LEGACY_SOURCE_NAMES):
+            alias.setdefault(_n, config.make_custom_id(_hg.RESOLVER_API))
     except Exception:  # noqa: BLE001 - 红果模块缺席时不影响其它归属
         pass
     return alias
@@ -2921,6 +2921,11 @@ async def lifespan(app: FastAPI):
             _log.warning("fixed missing exec bits: %s", ",".join(_fixed))
     except Exception as exc:  # noqa: BLE001
         _log.warning("exec bit self-heal failed: %r", exc)
+    try:
+        if _rename_legacy_hongguo_source():
+            _log.info("hongguo source renamed")
+    except Exception as exc:  # noqa: BLE001
+        _log.warning("hongguo source rename failed: %r", exc)
     # 启动孤儿清扫：重启后内存表为空，宽限外的 .mkv 必然是孤儿。
     try:
         _relay_sweep_all(set())
@@ -4724,6 +4729,37 @@ def _chart_rows_all(body: dict, cat: str) -> list[dict]:
     return [r for _, r in indexed]
 
 
+# custom: 分类卡海报兜底。海报只取自已缓存的分类首页；重启后若启动预热没跑完
+# （路由重建超时被取消等），分类卡会一直是空文件夹，直到用户点进去一次。
+# 渲染分类卡时发现没有海报，就在后台补取该分类首页（每类 10 分钟最多一次、
+# 最多 4 个并发），下次进入首页/媒体库即可显示。
+_FINE_POSTER_KICK_TS: dict[str, float] = {}
+_FINE_POSTER_SEM: asyncio.Semaphore | None = None
+
+
+def _kick_fine_poster(key: str) -> None:
+    global _FINE_POSTER_SEM
+    now = time.time()
+    if now - _FINE_POSTER_KICK_TS.get(key, 0.0) < 600:
+        return
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    _FINE_POSTER_KICK_TS[key] = now
+    if _FINE_POSTER_SEM is None:
+        _FINE_POSTER_SEM = asyncio.Semaphore(4)
+    sem = _FINE_POSTER_SEM
+
+    async def job():
+        async with sem:
+            try:
+                await asyncio.wait_for(catalog.get_page(key, 1), timeout=30)
+            except Exception:  # noqa: BLE001
+                pass
+    _bg_task(job())
+
+
 def _fine_category_cards(coarse: str, client, ancestor_guid: str = "",
                          ancestor_name: str = "") -> list[dict]:
     """库内嵌套的视频分类目录卡：热门/海量四库第一页顶部展示本大类的细分类
@@ -4738,6 +4774,8 @@ def _fine_category_cards(coarse: str, client, ancestor_guid: str = "",
             continue
         ps = [inj._poster(p)
               for p in catalog.cached_page_posters(fc["key"], 4)]
+        if not ps:
+            _kick_fine_poster(fc["key"])
         row = inj._base_item(
             guid=fine_lib_guid(fc["key"]), type="Directory",
             title=fc["title"], parent_guid=ag, parent_title=an,
@@ -19186,6 +19224,18 @@ async def ext_source_loose(request: Request):
 
 # custom: 移植上游 1.4.82「红果短剧」一键部署（Docker 容器 + 本机解析服务 + 源登记 +
 # 独立媒体库）。不移植短剧海报墙（1.4.83，含二级线路墙）。
+def _rename_legacy_hongguo_source() -> bool:
+    """custom：红果资源站的旧默认显示名（带容器后缀）改为新显示名。只改名字仍是旧默认名的
+    红果源（用户自己改过的名字不动）；线路前缀的旧名由别名表继续映射。"""
+    import hongguo_deploy as _hg
+    changed = False
+    for s in config.all_sources():
+        if str(s.get("name") or "").strip() in _hg.LEGACY_SOURCE_NAMES:
+            ok, _info = config.update_source(s["id"], name=_hg.HONGGUO_SOURCE_NAME)
+            changed = changed or ok
+    return changed
+
+
 def _ensure_hongguo_source() -> dict:
     """部署回调：幂等登记红果 CMS，不重复创建，不在工作线程调用 asyncio。"""
     import hongguo_deploy as _hg
@@ -19208,6 +19258,7 @@ def _ensure_hongguo_source() -> dict:
         sid = info
         cur = next(s for s in config.all_sources() if s["id"] == sid)
     sid = cur["id"]
+    _rename_legacy_hongguo_source()
     if not cur.get("enabled"):
         config.save({"sources": [dict(s, enabled=True) if s["id"] == sid else s
                                  for s in config.all_sources()]})

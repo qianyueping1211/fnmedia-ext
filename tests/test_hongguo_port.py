@@ -79,3 +79,33 @@ class HongguoPortTests(unittest.TestCase):
                 hongguo_deploy._install_runtime(Path(d) / "rt", standalone=True)
             conf = json.loads((Path(d) / "rt" / "sites" / "hongguo_web.json").read_text())
         self.assertEqual(conf["base"], "http://127.0.0.1:38787")
+
+
+class HongguoNameTests(unittest.TestCase):
+    def test_display_name_has_no_container_suffix(self):
+        self.assertEqual(hongguo_deploy.HONGGUO_SOURCE_NAME, "红果短剧")
+        conf = json.loads((Path(hongguo_deploy.ASSETS) / "sites" / "hongguo_web.json")
+                          .read_text(encoding="utf-8"))
+        self.assertEqual(conf["name"], "红果短剧")
+
+    def test_legacy_name_renamed_and_still_aliased(self):
+        import sourcechoice
+        api = hongguo_deploy.RESOLVER_API
+        sid = app.config.make_custom_id(api)
+        src = [{"id": sid, "name": "红果短剧(Web容器)", "api": api, "enabled": True}]
+        calls = []
+        with patch.object(app.config, "all_sources", return_value=src), \
+                patch.object(app.config, "update_source",
+                             side_effect=lambda s, name=None, api=None: (calls.append((s, name)), (True, s))[1]):
+            self.assertTrue(app._rename_legacy_hongguo_source())
+        self.assertEqual(calls, [(sid, "红果短剧")])
+        with patch.object(app.config, "all_sources", return_value=[]):
+            self.assertEqual(sourcechoice._alias_id("红果短剧(Web容器)"), sid)
+            self.assertEqual(sourcechoice._alias_id("红果短剧"), sid)
+
+    def test_custom_name_untouched(self):
+        src = [{"id": "x", "name": "我的短剧", "api": "http://a/b", "enabled": True}]
+        with patch.object(app.config, "all_sources", return_value=src), \
+                patch.object(app.config, "update_source") as up:
+            self.assertFalse(app._rename_legacy_hongguo_source())
+        up.assert_not_called()

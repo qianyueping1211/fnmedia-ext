@@ -36,7 +36,7 @@ def _alias_id(provider):
     try:
         import hongguo_deploy as _hg
         from config import config
-        if provider == _hg.HONGGUO_SOURCE_NAME:
+        if provider == _hg.HONGGUO_SOURCE_NAME or provider in _hg.LEGACY_SOURCE_NAMES:
             return config.make_custom_id(_hg.RESOLVER_API)
     except Exception:  # noqa: BLE001
         pass

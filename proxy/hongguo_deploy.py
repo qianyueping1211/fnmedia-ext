@@ -22,7 +22,9 @@ import httpx
 HOST_PORT = int(os.environ.get("HONGGUO_PORT", "38787"))
 CONTAINER_BASE = os.environ.get("HONGGUO_BASE", f"http://127.0.0.1:{HOST_PORT}")
 # 登记到资源站列表时的显示名（sourcechoice 用它把显示名前缀的线路映射回源 id）。
-HONGGUO_SOURCE_NAME = "红果短剧(Web容器)"
+HONGGUO_SOURCE_NAME = "红果短剧"
+# 旧显示名：早期登记/线路前缀用过它，仍需映射回同一个源（别名、改名迁移）。
+LEGACY_SOURCE_NAMES = ("红果短剧(Web容器)",)
 IMAGE = os.environ.get("HONGGUO_IMAGE", "ghcr.io/kid941005/hongguo-web:latest")
 # ghcr.io 在部分网络（尤其中国大陆）不可达或极慢，导致一键部署卡在拉镜像。
 # 依次尝试候选镜像源：先可达性快探测跳过被墙 registry，再逐个 docker pull，
@@ -234,6 +236,7 @@ def _install_runtime(target: Path, *, standalone: bool = False) -> None:
     # 站点配置里的容器地址跟随 HOST_PORT 写入
     conf = json.loads((ASSETS / "sites" / "hongguo_web.json").read_text(encoding="utf-8"))
     conf["base"] = CONTAINER_BASE
+    conf["name"] = HONGGUO_SOURCE_NAME
     (target / "sites" / "hongguo_web.json").write_text(
         json.dumps(conf, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
