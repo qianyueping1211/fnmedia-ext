@@ -32,13 +32,16 @@ REFRESH_TIMEOUT = 60.0
 # 60s API：主用社区实例，官方公共实例兜底（数据中心 IP 常被 Cloudflare 拦）。
 SIXTY_BASES = ("https://60s.crystelf.top", "https://60s.viki.moe")
 DOUBAN_SUBJECTS = "https://movie.douban.com/j/search_subjects"
+# 豆瓣分类排行榜（按类型 type_id 分页，稳定可用；search_subjects 对部分
+# tv tag 已返回空，动漫改用此接口取数）
+DOUBAN_CHART_LIST = "https://movie.douban.com/j/chart/top_list"
 _UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
 
 # chart key -> (媒体库展示名, fnos MediaDB category)
 CHART_CATEGORIES = [
     ("movie", "🎬热门电影", "Movie"),
     ("tv", "📺热门剧集", "TV"),
-    ("anime", "🌸动漫新番", "Mix"),
+    ("anime", "🌸热门动漫", "Mix"),
     ("variety", "🎤热门综艺", "Mix"),
 ]
 
@@ -54,26 +57,23 @@ _CHART_RECIPES: dict[str, list[dict]] = {
         {"kind": "tag", "type": "movie", "tag": "华语", "pages": 2},
         {"kind": "tag", "type": "movie", "tag": "欧美", "pages": 2},
     ],
+    # 注：豆瓣 search_subjects 对其官方 tag 列表里的多数 tv tag（国产剧/美剧/
+    # 日剧/纪录片/真人秀/脱口秀/日本动画）已返回空列表，只保留实测可用的 tag。
     "tv": [
         {"kind": "weekly", "path": "tv_chinese"},
         {"kind": "weekly", "path": "tv_global"},
-        {"kind": "tag", "type": "tv", "tag": "热门", "pages": 4},
-        {"kind": "tag", "type": "tv", "tag": "美剧", "pages": 3},
-        {"kind": "tag", "type": "tv", "tag": "国产剧", "pages": 3},
-        {"kind": "tag", "type": "tv", "tag": "韩剧", "pages": 2},
-        {"kind": "tag", "type": "tv", "tag": "日剧", "pages": 2},
+        {"kind": "tag", "type": "tv", "tag": "热门", "pages": 6},
+        {"kind": "tag", "type": "tv", "tag": "韩剧", "pages": 4},
     ],
+    # 动漫：豆瓣 search_subjects 的 tv "日本动画/动画" tag 现返回空列表，
+    # 改用分类榜 top_list（type=25 动画，含 TV 动画与动画电影，混合口味）。
     "anime": [
-        {"kind": "tag", "type": "tv", "tag": "日本动画", "pages": 5},
-        {"kind": "tag", "type": "tv", "tag": "动画", "pages": 4},
-        {"kind": "tag", "type": "movie", "tag": "动画", "pages": 3},
+        {"kind": "chart", "type": 25, "pages": 5},
     ],
     "variety": [
         {"kind": "weekly", "path": "show_chinese"},
         {"kind": "weekly", "path": "show_global"},
-        {"kind": "tag", "type": "tv", "tag": "综艺", "pages": 6},
-        {"kind": "tag", "type": "tv", "tag": "真人秀", "pages": 3},
-        {"kind": "tag", "type": "tv", "tag": "脱口秀", "pages": 2},
+        {"kind": "tag", "type": "tv", "tag": "综艺", "pages": 8},
     ],
 }
 
@@ -179,6 +179,44 @@ async def _fetch_tag(client: httpx.AsyncClient, typ: str, tag: str,
     return out
 
 
+async def _fetch_chart_list(client: httpx.AsyncClient, type_id: int,
+                            pages: int = 4) -> list[dict]:
+    """豆瓣分类排行榜 top_list，按 start/limit 分页（每页 20 条）。
+
+    输出字段与 _fetch_tag 对齐（id/title/cover/rating/card_subtitle/tag），
+    供 _normalize_tag 统一归一化。某页失败/为空即停，已取到的页照常保留。
+    """
+    out: list[dict] = []
+    for pg in range(max(1, int(pages))):
+        params = {"type": int(type_id), "interval_id": "100:90", "action": "",
+                  "start": pg * TAG_PAGE_SIZE, "limit": TAG_PAGE_SIZE}
+        try:
+            r = await client.get(
+                DOUBAN_CHART_LIST, params=params,
+                headers={"User-Agent": _UA,
+                         "Referer": "https://movie.douban.com/chart",
+                         "Accept": "application/json"}, timeout=10)
+            r.raise_for_status()
+            rows = r.json()
+        except Exception:
+            break
+        if not isinstance(rows, list) or not rows:
+            break
+        for s in rows:
+            cover = s.get("cover_url") or ""
+            if not s.get("id") or not s.get("title") or not cover:
+                continue
+            out.append({
+                "id": str(s.get("id")),
+                "title": s.get("title"),
+                "rating": _to_float(s.get("score")),
+                "cover": cover,
+                "card_subtitle": (s.get("release_date") or "").strip(),
+                "tag": f"chart{type_id}",
+            })
+    return out
+
+
 def _normalize_tag(raw: dict, cat: str) -> dict | None:
     did = str(raw.get("id") or "")
     title = (raw.get("title") or "").strip()
@@ -196,7 +234,9 @@ def _normalize_tag(raw: dict, cat: str) -> dict | None:
         "tags": [raw["tag"]] if raw.get("tag") else [],
         "url": f"https://movie.douban.com/subject/{did}/",
         "is_tv": cat != "movie",
-        "origin": "douban-tag",
+        "origin": ("douban-chart"
+                   if str(raw.get("tag") or "").startswith("chart")
+                   else "douban-tag"),
     }
 
 
@@ -255,6 +295,10 @@ async def collect_charts() -> dict[str, Any]:
                 if rc["kind"] == "weekly":
                     t = asyncio.ensure_future(
                         run_weekly(_fetch_weekly(client, rc["path"])))
+                elif rc["kind"] == "chart":
+                    t = asyncio.ensure_future(
+                        run_tag(_fetch_chart_list(client, rc["type"],
+                                                 pages=int(rc.get("pages", 4)))))
                 else:
                     t = asyncio.ensure_future(
                         run_tag(_fetch_tag(client, rc["type"], rc["tag"],
@@ -268,8 +312,12 @@ async def collect_charts() -> dict[str, Any]:
         for t, (cat, rc) in recipe_meta.items():
             if t.cancelled() or isinstance(t.exception(), Exception):
                 continue
-            provider_ok += 1
             rows = t.result()
+            # 空结果不计入“数据源 ok”：接口 200 但返回 0 条同样是失效源，
+            # 计入会掩盖某分类榜单已断供的事实。
+            if not rows:
+                continue
+            provider_ok += 1
             for raw in rows:
                 item = (_normalize_weekly(raw, cat) if rc["kind"] == "weekly"
                         else _normalize_tag(raw, cat))
@@ -361,7 +409,13 @@ class ChartCache:
 
     def items(self, cat: str) -> list[dict]:
         with self._lock:
-            return list(self._charts.get(cat, ()))
+            rows = list(self._charts.get(cat, ()))
+        # custom: 用户在热播/榜单里“删除”的条目不再显示（列表、计数、预取统一从这里取）。
+        try:
+            import hiddentitles
+            return [it for it in rows if not hiddentitles.is_hidden(it)]
+        except Exception:  # noqa: BLE001
+            return rows
 
     def reset(self) -> None:
         """清空榜单缓存（管理页一键清缓存）：内存置空并删除落盘文件，
@@ -412,7 +466,7 @@ class ChartCache:
         tmp.replace(STATE)
 
     async def refresh(self, force: bool = False) -> dict[str, Any]:
-        if self._refreshing and not force and self._task and not self._task.done():
+        if self._refreshing and self._task and not self._task.done():
             return await self._task
         loop = asyncio.get_running_loop()
         self._refreshing = True
@@ -431,7 +485,7 @@ class ChartCache:
             data["charts"] = charts
             data["last_error"] = (
                 "部分榜单异常缩水，已保留旧数据：" + ", ".join(
-                    f"{cat} {new}/{old}" for cat, old, new in preserved)
+                    f"{cat}（新 {new} 条 / 旧 {old} 条）" for cat, old, new in preserved)
                 if preserved else "")
             for cat, old, new in preserved:
                 _log.warning("chart shrink rejected cat=%s new=%d old=%d",
@@ -455,3 +509,127 @@ class ChartCache:
 
 
 chart_cache = ChartCache()
+
+
+# ---- custom: 热门库视频分类（完全基于榜单条目自身信息，不依赖海量片库） ----
+# 豆瓣卡片副标题形如「2026 / 美国 / 剧情 悬疑 / 导演 / 主演」；tag 配方条目还带来源标签
+# （美剧/国产剧/日本动画…）。按地区或类型把同一个榜单切成若干分类目录。
+_CN = {"中国大陆", "中国"}
+_HKTW = {"中国香港", "中国台湾", "香港", "台湾"}
+_EU_US = {"美国", "英国", "法国", "德国", "意大利", "西班牙", "加拿大", "澳大利亚",
+          "爱尔兰", "比利时", "荷兰", "瑞典", "丹麦", "挪威", "新西兰", "俄罗斯"}
+
+
+# 资源站（CMS）类型名 → (地区, 类型)；绑定过片源的条目用它补充分类依据。
+_CMS_TYPE_MAP = {
+    "动作": ((), ("动作",)), "喜剧": ((), ("喜剧",)), "爱情": ((), ("爱情",)),
+    "科幻": ((), ("科幻",)), "恐怖": ((), ("恐怖",)), "战争": ((), ("战争",)),
+    "剧情": ((), ("剧情",)), "悬疑": ((), ("悬疑",)), "惊悚": ((), ("惊悚",)),
+    "犯罪": ((), ("犯罪",)), "动画": ((), ("动画",)), "奇幻": ((), ("奇幻",)),
+    "国产": (("中国大陆",), ()), "大陆": (("中国大陆",), ()), "内地": (("中国大陆",), ()),
+    "香港": (("中国香港",), ()), "港剧": (("中国香港",), ()), "台湾": (("中国台湾",), ()),
+    "台剧": (("中国台湾",), ()), "韩": (("韩国",), ()), "日": (("日本",), ()),
+    "美剧": (("美国",), ()), "英剧": (("英国",), ()), "欧美": (("欧美",), ()),
+    "海外": (("海外",), ()), "真人秀": ((), ("真人秀",)), "脱口秀": ((), ("脱口秀",)),
+}
+_AREA_MAP = {"大陆": "中国大陆", "内地": "中国大陆", "香港": "中国香港", "台湾": "中国台湾"}
+
+
+def cms_facets(type_name: str = "", area: str = "") -> tuple[set, set]:
+    regions, genres = set(), set()
+    t = str(type_name or "")
+    for k, (rs, gs) in _CMS_TYPE_MAP.items():
+        if k in t:
+            regions.update(rs)
+            genres.update(gs)
+    for a in re.split(r"[,，/、\s]+", str(area or "")):
+        a = a.strip()
+        if a:
+            regions.add(_AREA_MAP.get(a, a))
+    return regions, genres
+
+
+def chart_facets(item: dict, extra=None) -> tuple[set, set, set]:
+    """(地区, 类型, 来源标签)。extra(item) 可返回 (地区, 类型) 作补充（如已绑定片源的 CMS 信息）。"""
+    parts = [p.strip() for p in str(item.get("subtitle") or "").split("/")]
+    if parts and re.fullmatch(r"\d{4}", parts[0] or ""):
+        parts = parts[1:]
+    regions = set(parts[0].split()) if parts else set()
+    genres = set(parts[1].split()) if len(parts) > 1 else set()
+    tags = {str(t).strip() for t in (item.get("tags") or []) if str(t).strip()}
+    if extra is not None:
+        try:
+            er, eg = extra(item)
+            regions |= set(er or ())
+            genres |= set(eg or ())
+        except Exception:  # noqa: BLE001
+            pass
+    return regions, genres, tags
+
+
+def _has(s: set, words) -> bool:
+    return any(w in s for w in words)
+
+
+_HOT_CATEGORY_DEFS: dict[str, list[tuple[str, str, Any]]] = {
+    "movie": [
+        ("action", "动作片", lambda r, g, t: "动作" in g),
+        ("comedy", "喜剧片", lambda r, g, t: "喜剧" in g),
+        ("romance", "爱情片", lambda r, g, t: "爱情" in g),
+        ("scifi", "科幻片", lambda r, g, t: _has(g, ("科幻", "奇幻"))),
+        ("thriller", "悬疑惊悚", lambda r, g, t: _has(g, ("悬疑", "惊悚", "犯罪"))),
+        ("horror", "恐怖片", lambda r, g, t: "恐怖" in g),
+        ("war", "战争片", lambda r, g, t: _has(g, ("战争", "历史"))),
+        ("animation", "动画电影", lambda r, g, t: "动画" in g),
+        ("drama", "剧情片", lambda r, g, t: "剧情" in g),
+        ("chinese", "华语电影", lambda r, g, t: _has(r, _CN | _HKTW) or "华语" in t),
+        ("western", "欧美电影", lambda r, g, t: _has(r, _EU_US | {"欧美"}) or "欧美" in t),
+        ("jpkr", "日韩电影", lambda r, g, t: _has(r, ("日本", "韩国"))),
+    ],
+    "tv": [
+        ("cn", "国产剧", lambda r, g, t: _has(r, _CN) or "国产剧" in t),
+        ("hktw", "港台剧", lambda r, g, t: _has(r, _HKTW)),
+        ("west", "欧美剧", lambda r, g, t: _has(r, _EU_US | {"欧美"}) or "美剧" in t),
+        ("kr", "韩剧", lambda r, g, t: "韩国" in r or "韩剧" in t),
+        ("jp", "日剧", lambda r, g, t: "日本" in r or "日剧" in t),
+        ("other", "其他地区", lambda r, g, t: bool(r) and not _has(
+            r, _CN | _HKTW | _EU_US | {"欧美", "韩国", "日本", "海外"})),
+    ],
+    "anime": [
+        ("jp", "日本动画", lambda r, g, t: "日本" in r or "日本动画" in t),
+        ("cn", "国产动画", lambda r, g, t: _has(r, _CN | _HKTW)),
+        ("west", "欧美动画", lambda r, g, t: _has(r, _EU_US | {"欧美"})),
+    ],
+    "variety": [
+        ("cn", "国内综艺", lambda r, g, t: _has(r, _CN | _HKTW)),
+        ("overseas", "海外综艺", lambda r, g, t: bool(r) and not _has(r, _CN | _HKTW)),
+        ("reality", "真人秀", lambda r, g, t: "真人秀" in g or "真人秀" in t),
+        ("talk", "脱口秀", lambda r, g, t: "脱口秀" in g or "脱口秀" in t),
+    ],
+}
+
+
+def hot_categories(cat: str, items: list[dict], extra=None) -> list[dict]:
+    """[{key,title,items}]，只返回有内容的分类，顺序按定义。"""
+    out = []
+    facets = [chart_facets(it, extra) for it in items]
+    for key, title, pred in _HOT_CATEGORY_DEFS.get(cat, []):
+        rows = []
+        for it, fc in zip(items, facets):
+            try:
+                if pred(*fc):
+                    rows.append(it)
+            except Exception:  # noqa: BLE001
+                continue
+        if rows:
+            out.append({"key": key, "title": title, "items": rows})
+    return out
+
+
+def hot_category_title(cat: str, key: str) -> str:
+    if key == "all":
+        return "全部"
+    for k, title, _ in _HOT_CATEGORY_DEFS.get(cat, []):
+        if k == key:
+            return title
+    return key

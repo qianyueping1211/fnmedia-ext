@@ -1,9 +1,27 @@
-"""Normalize community CMS feed formats without changing standard rows."""
+"""通用采集协议兼容层。
+
+目标：资源站不再只接受"苹果CMS10 标准 JSON"。这里把各类国产 CMS / 自研 JSON /
+老式 RSS 的响应归一成苹果CMS 的 vod_* 结构，让 providers.py、catalog.py 复用
+同一套搜索、分类深翻、详情与播放解析链路。
+
+覆盖的形态：
+- 苹果CMS10 / 魔改 V8：{code:1, page, pagecount, list:[{vod_*}]}
+- 海洋CMS / 赞片 / 飞飞 / 米酷 / 骑士等"仿苹果采集规范"：字段名多为 vod_*，
+  但分页参数、搜索参数、包装层级各不相同
+- 自研 JSON：{code:200, data:{list|items|videos|records:[...]}}、{retcode:1,...}
+- RSS 2.0：<rss><channel><item><title/><enclosure url/>
+- GBK/GB2312 编码站点
+
+设计原则：只在"标准解析失败"时启用归一，不改变已能正常工作的苹果CMS源行为。
+"""
+from __future__ import annotations
 
 import html
 import json
 import re
 from typing import Any
+
+# ---------------------------------------------------------------- 字段别名
 
 _ID = ("vod_id", "vodid", "id", "video_id", "vid", "aid", "ID", "movie_id")
 _NAME = ("vod_name", "vodname", "name", "title", "video_name", "vod_title",
@@ -133,8 +151,6 @@ def norm_record(rec: dict) -> dict:
     play = pick(r, _PLAY_URL)
     if play:
         out["vod_play_url"] = _join_play(play)
-        if re.match(r"^https?://", out["vod_play_url"], re.I) and "$" not in out["vod_play_url"]:
-            out["vod_play_url"] = "第1集$" + out["vod_play_url"]
     if out.get("vod_play_from") in (None, ""):
         out["vod_play_from"] = "line1"
     # 类型/年份/评分统一成字符串，和苹果CMS行为一致
@@ -171,12 +187,12 @@ def norm_payload(payload) -> dict | None:
     code = payload.get("code", payload.get("retcode", payload.get("errno", 1)))
     ok = code in _CODE_OK or str(code).lower() in ("ok", "success")
     lst = as_list(payload)
-    if not ok:
+    if not lst and not ok:
         return None
     if not lst:
         # 合法但空结果：确认结构像采集接口才认
         has_shape = any(k in payload for k in _LIST_KEYS) or "class" in payload
-        if not has_shape:
+        if not has_shape and code not in _CODE_OK:
             return None
 
     page = _int(pick(payload, ("page", "current_page", "curr_page", "pageNum", "pageno")))
@@ -201,14 +217,14 @@ _CLASS_ID = ("type_id", "id", "tid", "class_id", "category_id", "cid", "cat_id")
 _CLASS_PID = ("type_pid", "pid", "parent_id", "parentid", "parent", "p_id")
 
 
-def find_classes(payload, *, _depth: int = 0) -> list[dict]:
+def find_classes(payload) -> list[dict]:
     """从响应里提取分类表，兼容 class/classes/categories/data 多种包装。"""
     if isinstance(payload, str):
         try:
             payload = json.loads(payload)
         except Exception:
             return []
-    if not isinstance(payload, dict) or _depth >= 8:
+    if not isinstance(payload, dict):
         return []
     cands = []
     for k in ("class", "classes", "categories", "category", "types", "type_list",
@@ -225,7 +241,7 @@ def find_classes(payload, *, _depth: int = 0) -> list[dict]:
     if not cands:
         for v in payload.values():
             if isinstance(v, dict):
-                got = find_classes(v, _depth=_depth + 1)
+                got = find_classes(v)
                 if got:
                     return got
         return []
@@ -269,20 +285,81 @@ def decode_body(resp) -> str:
     return raw.decode("utf-8", errors="replace")
 
 
+# ---------------------------------------------------------------- 请求策略
+
+_STRATEGY_CACHE: dict[str, dict] = {}
+
+
+def _site_key(api: str) -> str:
+    return re.split(r"[?#]", api or "", maxsplit=1)[0].lower().rstrip("/")
+
+
+def remember(api: str, **kw) -> None:
+    cur = dict(_STRATEGY_CACHE.get(_site_key(api)) or {})
+    cur.update({k: v for k, v in kw.items() if v})
+    _STRATEGY_CACHE[_site_key(api)] = cur
+
+
+def strategies(api: str, action: str) -> list[dict]:
+    """生成"参数组合"候选，按已知成功策略优先。
+
+    action: "list"(分类深翻) / "search"(关键词) / "detail"(按 ids 取详情)
+    """
+    known = _STRATEGY_CACHE.get(_site_key(api)) or {}
+    ac_opts = []
+    if action == "detail":
+        ac_opts = ["detail", "videolist", ""]
+    elif action == "search":
+        ac_opts = [known.get("ac") or "detail", "videolist", "list", ""]
+    else:
+        ac_opts = [known.get("ac") or "detail", "videolist", ""]
+    page_keys = [known.get("page_key") or "pg", "page"]
+    search_keys = [known.get("search_key") or "wd", "keyword", "k", "name", "search"]
+    id_keys = [known.get("ids_key") or "ids", "id"]
+    out, seen = [], set()
+    for ac in ac_opts:
+        for pk in page_keys:
+            for sk in (search_keys if action == "search" else [search_keys[0]]):
+                for ik in (id_keys if action == "detail" else [id_keys[0]]):
+                    sig = (ac, pk, sk, ik)
+                    if sig in seen:
+                        continue
+                    seen.add(sig)
+                    out.append({"ac": ac, "page_key": pk, "search_key": sk,
+                                "ids_key": ik})
+    return out
+
+
+def build_params(strategy: dict, action: str, *, page: int = 1, type_id="",
+                 keyword: str = "", ids="", extra: dict | None = None) -> dict:
+    p = dict(extra or {})
+    if strategy.get("ac"):
+        p["ac"] = strategy["ac"]
+    if action == "search":
+        p[strategy.get("search_key") or "wd"] = keyword
+    elif action == "detail":
+        p[strategy.get("ids_key") or "ids"] = ids
+    else:
+        if type_id not in (None, ""):
+            p["t"] = type_id
+        p[strategy.get("page_key") or "pg"] = max(1, int(page))
+    return p
+
+
+# ---------------------------------------------------------------- RSS 2.0
+
 _ITEM_TAG = re.compile(r"<item[\s>]", re.I)
 
 
 def parse_rss_items(text: str) -> list[dict]:
     """解析 RSS 2.0（<channel><item>）为 vod_* 记录，用于非苹果CMS XML 源。"""
-    if not text or not _ITEM_TAG.search(text) or "<!doctype" in text.lower():
+    if not text or not _ITEM_TAG.search(text):
         return []
     try:
         import xml.etree.ElementTree as ET
         s = text.strip().lstrip("\ufeff")
         # HTML 命名实体（&nbsp; 等）不是合法 XML 实体，先还原；再把裸 & 转义
         s = html.unescape(s)
-        if "<!doctype" in s.lower():
-            return []
         s = re.sub(r"&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);)", "&amp;", s)
         root = ET.fromstring(s)
     except Exception:
@@ -339,3 +416,8 @@ def normalize_text(text: str) -> dict | None:
             return None
     return norm_payload(payload)
 
+
+def looks_cms_json(text: str) -> bool:
+    """判断响应是否像采集接口（用于添加源时的风格判定）。"""
+    j = normalize_text(text)
+    return bool(j and isinstance(j.get("list"), list))
