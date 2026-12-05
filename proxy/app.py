@@ -9367,7 +9367,7 @@ def _qualities(target: dict) -> list[dict]:
     # 旧线路墙卡从 catalog brief 恢复出的线路可能不在当前 store 的 target_lines
     # 里：必须把实际播放线补进菜单，否则菜单/高亮显示另一条线而分片来自这条线。
     _cur = str(target.get("line") or "")
-    if _cur and not any(str(t.get("line") or "") == _cur for t in lines):
+    if _cur and target.get("url") and not any(str(t.get("line") or "") == _cur for t in lines):
         lines = [{"line": _cur, "url": str(target.get("url") or ""),
                   "m3u8": bool(target.get("m3u8")),
                   "label": str(target.get("label") or "")}] + lines
@@ -13818,7 +13818,8 @@ def _effective_play_target(target, request):
 
 
 def _enabled_target(picked, request):
-    if not picked or picked.get('t4') or picked.get('pan'):
+    # 固定线路卡（线路墙点选/海量恢复）是用户明确选择的身份，不做停用源换线。
+    if not picked or picked.get('t4') or picked.get('pan') or picked.get('_fixed_line'):
         return picked
     if sourcechoice.line_enabled(picked.get('line')):
         return picked

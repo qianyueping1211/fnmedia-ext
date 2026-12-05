@@ -86,7 +86,11 @@ class AppTests(unittest.IsolatedAsyncioTestCase):
         appmod.app.state.ext = self.network
         appmod.app.state.up = self.network
         self.addAsyncCleanup(appmod.t4_media.metadata.close)
-        # 管理台写操作不再依赖同域登录管理员，无需替换鉴权桩。
+        # custom：本分支保留管理台写操作鉴权（管理员或局域网免登录），这些旧夹具以
+        # 已认证管理员身份运行；鉴权本身由专门的安全用例覆盖。
+        item = patch.object(appmod, "_admin_write_allowed", return_value=True)
+        item.start()
+        self.addCleanup(item.stop)
         # Do not run lifespan: it starts production workers and config polling.
         self.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=appmod.app),
                                         base_url="http://fnmedia.test")
