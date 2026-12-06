@@ -433,20 +433,70 @@ def _cms_listing_url(source: dict) -> str:
     return base + separator + query
 
 
+def _cms_root(api: str) -> str:
+    """custom：自定义取页用的 CMS 根地址——XML 源保留原接口，JSON 源去掉 /at/json，
+    并保留接口自带的查询参数（与上游 _cms_listing_url 同口径）。"""
+    base, sep, query = (api or "").partition("?")
+    if "/at/xml" not in base.lower():
+        base = base.split("/at/json")[0]
+    return base + sep + query
+
+
 async def _fetch_class_list(client: httpx.AsyncClient, source: dict) -> list[dict]:
-    data = await providers.cms_feed(client, _cms_listing_url(source), {"ac": "list"}, HTTP_TIMEOUT)
-    classes = (data or {}).get("class")
-    return classes if isinstance(classes, list) else []
+    base = _cms_root(source["api"])
+    # 上游 1.4.32：走 providers.cms_text，GET 被 WAF 拦（403）时自动改 POST 表单；
+    # 兼容 JSON / XML / 其他 CMS 的分类表结构。
+    text = await providers.cms_text(client, base, {"ac": "list"}, timeout=HTTP_TIMEOUT)
+    if not text:
+        raise RuntimeError("class list unavailable")
+    j = _cms_payload(text)
+    cls = j.get("class") if isinstance(j, dict) else None
+    if isinstance(cls, list) and cls:
+        return cls
+    if isinstance(j, dict):
+        cls = cmscompat.find_classes(j)
+        if cls:
+            return cls
+    return _parse_xml_class_list(text)
 
 
 async def _fetch_category_page(client: httpx.AsyncClient, source: dict,
                                type_id, page: int,
                                timeout: float = HTTP_TIMEOUT) -> tuple[list, int]:
-    """Fetch a lightweight list page and its advertised page count."""
-    data = await providers.cms_feed(
-        client, _cms_listing_url(source), {"ac": "detail", "t": type_id, "pg": page}, timeout)
-    return (data.get("list") or [], int(data.get("pagecount") or 0)) if data else ([], 0)
+    """返回 (本页 vod 列表, 该分类总页数)。"""
+    base = _cms_root(source["api"])
+    # 注意：分类深翻不能带 h 参数（部分源加 h 后返回空/pagecount=0）。
+    # 上游 1.4.32：ac 由 providers.cms_list 自适应（V8/魔改 detail、CMS10 videolist），
+    # XML 源从 <list pagecount> 属性还原总页数。
+    j = await providers.cms_list(client, base, {"t": type_id, "pg": page},
+                                 timeout=timeout)
+    if not isinstance(j, dict):
+        # 与旧实现（raise_for_status / 非法响应）一致：请求失败抛异常，由调用方按
+        # 抖动处理，绝不当成“该分类已到末页”。
+        raise RuntimeError("category page unavailable")
+    if j.get("code") not in (1, "1", None) and not isinstance(j.get("list"), list):
+        return [], 0
+    vods = [v for v in (j.get("list") or []) if isinstance(v, dict)]
+    if vods and not any(str(v.get("vod_play_url") or "").strip() for v in vods):
+        try:
+            await providers.fill_play_details(client, base, vods, timeout=timeout)
+        except Exception:
+            pass
+    return vods, int(j.get("pagecount") or 0)
 
+
+
+def _dup_key(b: dict) -> str:
+    """custom：跨源同名去重键（规范化片名 + 年份）。海量聚合每页取自最快的源，
+    不同页常来自不同源，同一部片会以不同 guid 重复出现（如「已完结」「完结」两张卡）。"""
+    try:
+        from hot import norm_title
+        t = norm_title(str(b.get("title") or ""))
+    except Exception:  # noqa: BLE001
+        return ""
+    if not t:
+        return ""
+    return "t\x00" + t + "\x00" + str(b.get("year") or "")
 
 class Catalog:
     def __init__(self):
@@ -483,6 +533,7 @@ class Catalog:
         self._page_bg: set[tuple] = set()
         # "scope:cat" -> 去重缓冲（资源站分页会重复个别 vod）
         self._seen_guids: dict[str, set[str]] = {}
+        self._seen_titles: dict[str, set[str]] = {}   # custom: 跨源同名去重键
         self._dense: dict[str, list[dict]] = {}
         self._scanned_page: dict[str, int] = {}
         self._dense_count: dict[str, int] = {}
@@ -704,6 +755,7 @@ class Catalog:
             self._page_cache.clear()
             self._inflight.clear()
             self._seen_guids.clear()
+            self._seen_titles.clear()
             self._dense.clear()
             self._scanned_page.clear()
             self._dense_count.clear()
@@ -952,11 +1004,13 @@ class Catalog:
                     continue  # 扩展授权源只进独立库，绝不进聚合细分类
                 for cl in classes:
                     ccat = cl.get("cat")
+                    _is_eth = False
                     if ccat not in CATS:
                         # 伦理片仅在管理台开关打开时进一级目录（归电影大类展示）。
                         if ccat != "ethics" or not _ethics_on():
                             continue
                         ccat = "movie"
+                        _is_eth = True
                     fk = fine_key(cl.get("type_name"))
                     # 父级大类名（电影/连续剧/综艺/动漫）不是子分类，跳过，
                     # 否则库内会出现「电影」套「电影」的自指目录卡。
@@ -966,6 +1020,8 @@ class Catalog:
                         fk, {"title": cl["type_name"], "cat": ccat,
                              "sources": set()})
                     meta["sources"].add(sid)
+                    if _is_eth:
+                        meta["ethics"] = True
                     rs = fine.setdefault(fk, [])
                     tid = str(cl["type_id"])
                     if any(r["source_id"] == sid and str(r["type_id"]) == tid
@@ -997,7 +1053,7 @@ class Catalog:
                 # 清理已不再需要的作用域缓冲
                 valid_keys = set(new_routes.keys())
                 self._routes = new_routes
-                for d in (self._seen_guids, self._dense, self._scanned_page):
+                for d in (self._seen_guids, self._seen_titles, self._dense, self._scanned_page):
                     for k in list(d.keys()):
                         if k not in valid_keys:
                             d.pop(k, None)
@@ -1267,10 +1323,17 @@ class Catalog:
                 if not self._routes.get(self._scope_key(AGG_SCOPE, fk)):
                     continue
                 out.append({"key": fk, "title": m["title"], "cat": m["cat"],
+                            "ethics": bool(m.get("ethics")) or "伦理" in fk or "伦理" in str(m.get("title") or ""),
                             "sources": m["sources"], "total": self.total(fk)})
             order = {c: i for i, c in enumerate(CATS)}
             out.sort(key=lambda d: (order.get(d["cat"], 9), -d["total"]))
             return out
+
+    def is_ethics(self, key: str) -> bool:
+        """custom: 该细分类是否伦理片（按账号单独控制可见）。旧快照无标记时按名称兜底。"""
+        with self._lock:
+            m = self._fine_meta.get(key) or {}
+        return bool(m.get("ethics")) or "伦理" in str(key) or "伦理" in str(m.get("title") or "")
 
     def fine_title(self, key: str) -> str:
         with self._lock:
@@ -1438,6 +1501,7 @@ class Catalog:
         sk = self._scope_key(scope, cat)
         pc = self.pagecount(cat, scope)
         seen = self._seen_guids.setdefault(sk, set())
+        seen_t = self._seen_titles.setdefault(sk, set())
         dense = self._dense.setdefault(sk, [])
         pg = self._scanned_page.get(sk, 0) + 1
         empty_streak = 0
@@ -1459,9 +1523,13 @@ class Catalog:
                     break
                 for b in rows:
                     gid = b.get("guid")
-                    if gid in seen:
+                    tk = _dup_key(b)
+                    if gid in seen or (tk and tk in seen_t):
                         continue
-                    seen.add(gid); dense.append(b)
+                    seen.add(gid)
+                    if tk:
+                        seen_t.add(tk)
+                    dense.append(b)
                 self._scanned_page[sk] = p
             if hole_pg:
                 # 从空洞页重试（空页短缓存 EMPTY_TTL，重试多为缓存命中）；
@@ -1495,6 +1563,29 @@ class Catalog:
         except Exception:
             pass
         return dense[offset:offset + limit]
+
+    async def get_filtered_window(self, cat: str, offset: int, limit: int, pred,
+                                  scope: str = AGG_SCOPE, max_scan: int = 1500
+                                  ) -> tuple[list[dict], bool]:
+        """custom: 按条件（如发行年份）筛选后的窗口；按需往后翻页直到凑够或扫完上限。
+
+        返回 (窗口, 是否已到尽头)。只扫已去重的密集列表，最多 max_scan 条。
+        """
+        offset = max(0, int(offset))
+        limit = max(1, min(int(limit), 100))
+        sk = self._scope_key(scope, cat)
+        want = offset + limit
+        while True:
+            dense = self._dense.setdefault(sk, [])
+            matched = [b for b in dense[:max_scan] if pred(b)]
+            if len(matched) >= want or len(dense) >= max_scan:
+                break
+            before = len(dense)
+            await self._extend_dense(scope, cat, min(max_scan, before + 100))
+            if len(self._dense.get(sk) or []) <= before:
+                return matched[offset:want], True
+        exhausted = len(matched) < want
+        return matched[offset:want], exhausted
 
     async def get_page(self, cat: str, page: int, scope: str = AGG_SCOPE) -> list[dict]:
         """取某作用域某大类第 page 页（1 起）的可播放 brief 列表（已入库）。"""
@@ -1707,10 +1798,20 @@ class Catalog:
             for k, v in dense.items():
                 if not isinstance(v, list) or not v:
                     continue
+                _seen_k: set = set()
+                _uniq = []
+                for _b in v:   # custom: 旧快照里的跨源同名重复一并去掉
+                    _kk = _dup_key(_b) or _b.get("guid")
+                    if _kk in _seen_k:
+                        continue
+                    _seen_k.add(_kk)
+                    _uniq.append(_b)
+                v = _uniq
                 self._dense[k] = v
                 self._dense_count[k] = len(v)
                 self._seen_guids[k] = {b.get("guid") for b in v
                                        if b.get("guid")}
+                self._seen_titles[k] = {_dup_key(b) for b in v if _dup_key(b)}
                 self._scanned_page[k] = int(scanned.get(k) or 1)
         except Exception:
             pass
@@ -1756,6 +1857,42 @@ class Catalog:
                     if b.get("guid") == guid:
                         return b
         return None
+
+    def promote_first(self, cat: str, is_hot, scope: str = AGG_SCOPE) -> int:
+        """custom: 把已加载的密集列表里的热门条目稳定前移（只在列表第一页时调用，
+        之后翻页读同一份顺序，不丢不重）。返回前移后热门条目数。"""
+        with self._lock:
+            sk = self._scope_key(scope, cat)
+            dense = self._dense.get(sk) or []
+            if not dense:
+                return 0
+            hot, rest = [], []
+            for b in dense:
+                try:
+                    v = is_hot(b)
+                except Exception:  # noqa: BLE001
+                    v = 0
+                if v:
+                    hot.append((float(v) if not isinstance(v, bool) else 1.0, b))
+                else:
+                    rest.append(b)
+            # 热门条目按分值从高到低（同分保持原顺序），其余保持资源站顺序
+            hot = [b for _v, b in sorted(hot, key=lambda x: -x[0])]
+            if hot and dense[:len(hot)] != hot:
+                self._dense[sk] = hot + rest
+            return len(hot)
+
+    def hot_count(self, cat: str, is_hot, scope: str = AGG_SCOPE) -> int:
+        """custom: 已加载条目中热门的数量（纯本地，用于分类目录按热门度排序）。"""
+        with self._lock:
+            dense = list(self._dense.get(self._scope_key(scope, cat)) or [])
+        n = 0
+        for b in dense:
+            try:
+                n += 1 if is_hot(b) else 0
+            except Exception:  # noqa: BLE001
+                pass
+        return n
 
     def cached_page_posters(self, cat: str, n: int = 8,
                             scope: str = AGG_SCOPE) -> list[str]:
@@ -3223,7 +3360,7 @@ def _cms_payload(text: str) -> dict | None:
         try:
             j = json.loads(text.lstrip("\ufeff"))
             if isinstance(j, dict):
-                if isinstance(j.get("list"), list):
+                if isinstance(j.get("list"), list) or isinstance(j.get("class"), list):
                     return j
                 norm = cmscompat.norm_payload(j)
                 return norm or j

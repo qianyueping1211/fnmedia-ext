@@ -38,6 +38,13 @@ def _atomic_write_json(path: Path, obj) -> None:
         raise
 
 # 噪音关键词：标题或备注命中则不注入（电影解说、预告、花絮、AI 漫剧等）
+# custom: 综艺只保留正片时，集名命中这些词的条目不进选集、不计集数。
+VARIETY_EXTRA_KEYWORDS = [
+    "花絮", "预告", "彩蛋", "片段", "看点", "幕后", "直拍", "纯享", "先导", "特辑",
+    "采访", "备采", "未播", "番外", "加更", "会员版", "会员专享", "超前", "抢先", "reaction",
+    "MV", "cut", "Cut", "CUT",
+]
+
 JUNK_KEYWORDS = [
     "电影解说", "影视解说", "解说", "预告片", "预告", "花絮", "抢先", "枪版",
     "AI漫剧", "漫剧", "动态漫画", "彩蛋", "删减", "片场", "开机", "特辑",
@@ -57,6 +64,9 @@ DEFAULTS = {
     "removed_ids": [],
     "max_per_keyword": 12,
     "filter_junk": True,
+    # custom: 综艺选集只保留正片（去花絮/预告/加更/会员版/超前点映等）
+    "variety_main_only": True,
+    "variety_extra_keywords": VARIETY_EXTRA_KEYWORDS,
     "junk_keywords": JUNK_KEYWORDS,
     # 过滤伦理/成人分类：分类名命中伦理类词，或标题/备注命中伦理强特征词，
     # 搜索与聚合结果一律不注入（永不放开的是 _REDLINE_KW 红线词）。
@@ -146,6 +156,20 @@ DEFAULTS = {
     "hot_per_source": 120,    # 每个资源站最多抓取的可播条目
     "hot_pages_per_source": 6,  # 每个资源站翻“最近更新”的页数（每页约20条）
     "hot_refresh_interval": 6 * 3600,
+    # custom: 热播库根是否插入（取自海量库的）视频分类目录；默认关，热播库直接陈列榜单
+    "hot_fine_categories": False,
+    # custom: 分类目录里是否陈列「全部」入口（bool 或 {movie,tv,anime,variety}），默认显示
+    "hot_fine_show_all": True,
+    # custom: 海量四库首页视频分类目录 / 「全部资源」入口（分库，默认开＝上游行为）
+    "catalog_fine_categories": True,
+    "catalog_fine_show_all": False,
+    # custom: 海量片库分步加载——total 只比已加载多两页，滚到底再逐步放大，
+    # 避免前端按 5000 项一次铺满占位、跳页深翻导致卡死。
+    "catalog_progressive_total": True,
+    # custom: 分类目录与海量片库列表按热门资源优先排序
+    "hot_first_sort": True,
+    # custom: 局域网内免登录管理（局域网来源 + 管理页专用请求头即可写；外网仍需管理员登录）
+    "admin_lan_bypass": True,
     # —— 海报预热（按需，不做全量后台预热）——
     # 仅在用户实际浏览海报/搜索列表时由 schedule_prewarm_title 触发轻量探活，
     # 不做无界后台拉取，避免抢占事件循环与连接池拖慢海报墙和媒体库。
@@ -288,6 +312,9 @@ DEFAULTS = {
     # 聚合媒体库：把多张独立库合并成一张库（同片只出一张海报，二级目录里按来源
     # 列出各成员库的线路）。成员各自独立库不受影响，删除聚合不影响成员。
     "agg_libs": [],
+    # custom（用户授权）：海报本地磁盘缓存（30 天，超限按最久未用淘汰）
+    "poster_local_cache": True,
+    "poster_local_cache_mb": 500,
 }
 
 # 已废弃、需从旧配置里清除的键（含曾引入后又移除的海报/冠军磁盘缓存）
