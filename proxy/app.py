@@ -7179,9 +7179,10 @@ async def _item_list_impl(request: Request, body: dict, aguid, client, parent):
             _dpred = None
             briefs = await catalog.get_window(ccat, offset, page_size)
         if _dpred is None and offset == 0 and hot_first_on():
-            # custom: 第一页时把已加载列表里的热门片稳定前移，之后翻页读同一顺序（不丢不重）
-            if catalog.promote_first(ccat, _hot_score):
-                briefs = await catalog.get_window(ccat, offset, page_size)
+            # custom: 第一页时把已加载列表按「年份新→旧，同年热门在前」稳定重排，
+            # 之后翻页读同一顺序（不丢不重）
+            catalog.promote_first(ccat, _hot_score)
+            briefs = await catalog.get_window(ccat, offset, page_size)
         rows = _catalog_filter([_catalog_card(b, ccat) for b in briefs], body)
         rows = clientmod.normalize_cards(rows, client)
         _is_cards = False

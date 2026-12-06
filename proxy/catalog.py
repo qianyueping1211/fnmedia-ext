@@ -1859,28 +1859,34 @@ class Catalog:
         return None
 
     def promote_first(self, cat: str, is_hot, scope: str = AGG_SCOPE) -> int:
-        """custom: 把已加载的密集列表里的热门条目稳定前移（只在列表第一页时调用，
-        之后翻页读同一份顺序，不丢不重）。返回前移后热门条目数。"""
+        """custom: 第一页时对已加载的密集列表稳定重排（之后翻页读同一份顺序，不丢不重）：
+        先按年份从新到旧，同一年内热门在前（按热度分从高到低），其余保持资源站顺序。
+        没有年份的条目排在有年份的之后。返回热门条目数。"""
         with self._lock:
             sk = self._scope_key(scope, cat)
             dense = self._dense.get(sk) or []
             if not dense:
                 return 0
-            hot, rest = [], []
-            for b in dense:
+            keyed = []
+            hot_n = 0
+            for i, b in enumerate(dense):
                 try:
                     v = is_hot(b)
                 except Exception:  # noqa: BLE001
                     v = 0
-                if v:
-                    hot.append((float(v) if not isinstance(v, bool) else 1.0, b))
-                else:
-                    rest.append(b)
-            # 热门条目按分值从高到低（同分保持原顺序），其余保持资源站顺序
-            hot = [b for _v, b in sorted(hot, key=lambda x: -x[0])]
-            if hot and dense[:len(hot)] != hot:
-                self._dense[sk] = hot + rest
-            return len(hot)
+                sc = (1.0 if v is True else float(v or 0)) if v else 0.0
+                if sc:
+                    hot_n += 1
+                try:
+                    y = int(str(b.get("year") or "")[:4])
+                except ValueError:
+                    y = 0
+                keyed.append((-y, -sc, i, b))
+            keyed.sort(key=lambda x: x[:3])
+            new = [x[3] for x in keyed]
+            if new != dense:
+                self._dense[sk] = new
+            return hot_n
 
     def hot_count(self, cat: str, is_hot, scope: str = AGG_SCOPE) -> int:
         """custom: 已加载条目中热门的数量（纯本地，用于分类目录按热门度排序）。"""

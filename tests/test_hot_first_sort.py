@@ -127,3 +127,23 @@ class HotStaleSeriesTests(unittest.TestCase):
             self.assertEqual(app._hot_score({"title": "现在就出发", "year": str(y), "tv": True}), 50.0)
             self.assertEqual(app._hot_score({"title": "老电影", "year": "1994", "tv": False}), 50.0)
             self.assertEqual(app._hot_score({"title": "无年份", "year": "", "tv": True}), 50.0)
+
+
+class YearThenHotTests(unittest.TestCase):
+    def test_year_desc_then_hot_then_source_order(self):
+        import threading
+        c = catmod.Catalog.__new__(catmod.Catalog)
+        c._lock = threading.RLock()
+        sk = c._scope_key(catmod.AGG_SCOPE, "variety")
+        c._dense = {sk: [
+            {"t": "百家讲坛", "year": "2001", "v": 50},
+            {"t": "老A", "year": "2025", "v": 0},
+            {"t": "新冷", "year": "2026", "v": 0},
+            {"t": "新热", "year": "2026", "v": 9},
+            {"t": "无年份", "year": "", "v": 0},
+            {"t": "老热", "year": "2025", "v": 3},
+        ]}
+        n = c.promote_first("variety", lambda b: b["v"])
+        self.assertEqual(n, 3)
+        self.assertEqual([b["t"] for b in c._dense[sk]],
+                         ["新热", "新冷", "老热", "老A", "百家讲坛", "无年份"])
