@@ -113,3 +113,17 @@ class HotCategoryOrderTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HotStaleSeriesTests(unittest.TestCase):
+    def test_old_series_not_promoted_movies_unaffected(self):
+        import time as _t
+        y = _t.localtime().tm_year
+        with patch.object(app.doubanhot, "score", return_value=50.0), \
+                patch.object(app, "_hot_titles", return_value=set()), \
+                patch.object(app.inj, "is_tv", side_effect=lambda b: b.get("tv", False)):
+            self.assertEqual(app._hot_score({"title": "百家讲坛", "year": "2001", "tv": True}), 0.0)
+            self.assertEqual(app._hot_score({"title": "你好星期六", "year": str(y - 4), "tv": True}), 0.0)
+            self.assertEqual(app._hot_score({"title": "现在就出发", "year": str(y), "tv": True}), 50.0)
+            self.assertEqual(app._hot_score({"title": "老电影", "year": "1994", "tv": False}), 50.0)
+            self.assertEqual(app._hot_score({"title": "无年份", "year": "", "tv": True}), 50.0)

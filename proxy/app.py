@@ -5036,8 +5036,26 @@ def _hot_titles() -> set:
     return names
 
 
+def _hot_stale_series(b: dict) -> bool:
+    """custom: 剧集/综艺的热门表按片名匹配（不含年份），常把同名老资源（2001 年的
+    「百家讲坛」、2022 年的「你好星期六」）误判成当下热门。年份早于「今年-2」的
+    剧集类资源不参与热门前移；电影不受影响（豆瓣高分等标签本来就含老片）。"""
+    try:
+        y = int(str((b or {}).get("year") or "")[:4])
+    except ValueError:
+        return False
+    if y <= 0 or y >= time.localtime().tm_year - 2:
+        return False
+    try:
+        return bool(inj.is_tv(b))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _hot_score(b: dict) -> float:
     """custom: 热门分 = 豆瓣热度表分值；在热门四库榜单上的再加一大截（排最前）。"""
+    if _hot_stale_series(b):
+        return 0.0
     t = (b or {}).get("title", "")
     sc = doubanhot.score(t)
     if _norm_title(t) in _hot_titles():
