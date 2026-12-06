@@ -14139,29 +14139,34 @@ async def play_record_delete(request: Request):
         # 按剧折叠删除时提交的可能只是剧集 guid，记录键却是各集 hash guid。
         if g not in shows and history.has_show(g):
             shows.append(g)
-    if history_ids or shows:
-        history.delete(history_ids, shows=shows or None)
-        return JSONResponse({"code": 0, "msg": "", "data": True})
+    records = history.all()
+    known = {r.get("item_guid") for r in records}
+    known_shows = {_history_show_of(r) for r in records}
     ids = [_normalize_history_guid(g) for g in raw_ids
            if (_parse_line_item_guid(g) or _parse_line_season_guid(g)
-               or store.get_title_by_guid(g) or store.get_episode(g))]
-    if ids:
+               or store.get_title_by_guid(g) or store.get_episode(g)
+               or _normalize_history_guid(g) in known
+               or _normalize_history_guid(g) in known_shows)]
+    ids = list(dict.fromkeys(ids + history_ids))
+    _log.info("play/record delete ids=%s matched=%d shows=%d forward=%d",
+              [str(g)[:8] for g in raw_ids][:6], len(ids), len(shows),
+              int(not (ids or shows)))
+    if ids or shows:
         # custom: 「继续观看」把同一部剧的多集折叠成一张卡；删除这张卡要删掉整部剧的
         # 所有集记录，否则下一集的记录会顶上来，看起来像没删掉。
-        records = history.all()
         by_guid = {r.get("item_guid"): r for r in records}
-        shows = set()
+        show_set = set(shows)
         for g in ids:
             ep = store.get_episode(g)
             if ep:
-                shows.add(ep.get("online_guid") or g)
+                show_set.add(ep.get("online_guid") or g)
             elif g in by_guid:
-                shows.add(_history_show_of(by_guid[g]))
+                show_set.add(_history_show_of(by_guid[g]))
             else:
-                shows.add(g)
+                show_set.add(g)
         drop = list(ids) + [r.get("item_guid") for r in records
-                            if r.get("item_guid") and _history_show_of(r) in shows]
-        history.delete(list(dict.fromkeys(drop)))
+                            if r.get("item_guid") and _history_show_of(r) in show_set]
+        history.delete(list(dict.fromkeys(drop)), shows=list(show_set) or None)
         return JSONResponse({"code": 0, "msg": "", "data": True})
     return await forward_upstream(request)
 

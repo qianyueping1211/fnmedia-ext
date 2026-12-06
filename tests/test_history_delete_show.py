@@ -20,7 +20,13 @@ class FakeHistory:
     def all(self):
         return [dict(r) for r in self.rows.values()]
 
-    def delete(self, ids):
+    def get(self, g):
+        return self.rows.get(g)
+
+    def has_show(self, g):
+        return False
+
+    def delete(self, ids, shows=None):
         for g in ids:
             self.rows.pop(g, None)
 

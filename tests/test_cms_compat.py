@@ -134,7 +134,9 @@ class CmsPostFallbackTests(unittest.TestCase):
 
 class CmsClassifyTests(unittest.TestCase):
     def test_derived_tv_names(self):
-        for name in ("美国剧", "Netflix自制剧", "反转爽剧", "国产剧"):
+        # 上游 1.4.6 去掉了「XX剧」通用兜底（防红果等独立库真人剧泄漏进聚合四库），
+        # 这里只保留关键词直接命中的剧集分类。
+        for name in ("国产剧",):
             self.assertEqual(catalog.classify(name), "tv", name)
 
     def test_noise_excluded(self):
