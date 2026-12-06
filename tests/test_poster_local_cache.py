@@ -121,3 +121,26 @@ class PosterBadAndSingleFlightTests(unittest.IsolatedAsyncioTestCase):
                                         for _ in range(5)])
         self.assertEqual(fetch.await_count, 1)
         self.assertTrue(all(r.body == JPEG for r in rs))
+
+
+class PosterWarmTests(unittest.IsolatedAsyncioTestCase):
+    async def test_warm_fetches_uncached_once_and_stores(self):
+        appmod._POSTER_BAD.clear()
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        resp = SimpleNamespace(status_code=200, content=JPEG, headers={"content-type": "image/jpeg"})
+        fetch = AsyncMock(return_value=resp)
+        briefs = [{"guid": "a" * 32, "title": "甲", "poster": URL},
+                  {"guid": "b" * 32, "title": "乙", "poster": URL},          # 同图只取一次
+                  {"guid": "c" * 32, "title": "丙", "poster": ""}]
+        with patch.dict(os.environ, {"FNM_STATE_DIR": td.name}), \
+                patch.object(postercache, "_settings", return_value=(True, 500)), \
+                patch.object(appmod, "_poster_fetch", fetch):
+            n = await appmod._warm_posters(briefs)
+            for _ in range(50):
+                if postercache._get_sync(URL):
+                    break
+                await asyncio.sleep(0.02)
+            n2 = await appmod._warm_posters(briefs)
+        self.assertEqual((n, n2), (1, 0))
+        self.assertEqual(fetch.await_count, 1)

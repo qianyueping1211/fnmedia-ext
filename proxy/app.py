@@ -3477,13 +3477,14 @@ def self_client(req: Request | None = None) -> httpx.AsyncClient:
 
 def _poster_http(req: Request) -> httpx.AsyncClient:
     """海报专用客户端（连接池与预热/播放隔离）；未就绪时回退 ext。"""
+    st = req.app.state if req is not None else app.state   # custom: 预热无请求对象
     try:
-        c = req.app.state.poster_http
+        c = st.poster_http
         if c is not None and not c.is_closed:
             return c
     except Exception:
         pass
-    return req.app.state.ext
+    return st.ext
 
 
 def src_client(req: Request) -> httpx.AsyncClient:
@@ -15847,12 +15848,17 @@ def _kick_catalog_ahead(cat: str, end: int, page_size: int) -> None:
     async def job():
         try:
             await asyncio.sleep(0.3)   # 让出给本次响应与首卡线路预绑
-            await asyncio.wait_for(catalog.get_window(cat, int(end), max(1, int(page_size))),
-                                   timeout=60)
+            nxt = await asyncio.wait_for(
+                catalog.get_window(cat, int(end), max(1, int(page_size))), timeout=60)
         except Exception:  # noqa: BLE001
-            pass
+            nxt = []
         finally:
             _CATALOG_AHEAD.pop(cat, None)
+        # custom（用户 2026-12-06 授权）：顺带把下一窗海报预热进本地缓存
+        try:
+            await _warm_posters(nxt or [])
+        except Exception:  # noqa: BLE001
+            pass
     try:
         _bg_task(job())
     except Exception:  # noqa: BLE001
@@ -18961,6 +18967,82 @@ async def _poster_fetch_once(request: Request, u: str, headers: dict, host: str)
         raise
     finally:
         _POSTER_INFLIGHT.pop(u, None)
+
+
+_POSTER_WARM_SEM: asyncio.Semaphore | None = None
+
+
+def _poster_src_of_brief(b: dict) -> str:
+    """brief → 海报源 URL（与海报墙实际请求的同一个缓存键）；非在线图返回空。"""
+    try:
+        path = inj._poster_for_brief(b)
+        if not path.startswith("/online/"):
+            return ""
+        u = _decode_poster_tok(path[len("/online/"):])[0]
+        return _normalize_poster_url(u) if u.startswith("http") else ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+async def _warm_posters(briefs: list, limit: int = 50) -> int:
+    """custom（用户授权的海报预热）：只为即将展示的下一窗（≤50 张）回源落盘，
+    最多 3 张并发；已缓存/已知坏图/在途的跳过。不做全量、不做无界预热。"""
+    global _POSTER_WARM_SEM
+    on, _mb = postercache._settings()
+    if not on:
+        return 0
+    if _POSTER_WARM_SEM is None:
+        _POSTER_WARM_SEM = asyncio.Semaphore(3)
+    sem = _POSTER_WARM_SEM
+    urls = []
+    for b in (briefs or [])[:max(0, int(limit))]:
+        u = _poster_src_of_brief(b)
+        if u and u not in urls and not _poster_known_bad(u) and u not in _POSTER_INFLIGHT:
+            urls.append(u)
+    done = 0
+
+    async def one(u: str):
+        nonlocal done
+        async with sem:
+            if await postercache.get(u) is not None:
+                return
+            host = urllib.parse.urlsplit(u).netloc.lower()
+            try:
+                r = await _poster_fetch_once(None, u, _poster_headers(host), host)
+            except Exception:  # noqa: BLE001
+                _poster_mark_bad(u, 600)
+                return
+            body = getattr(r, "content", b"") or b""
+            if getattr(r, "status_code", 0) != 200 or not body:
+                _poster_mark_bad(u, 6 * 3600 if getattr(r, "status_code", 0) in (403, 404, 410) else 600)
+                return
+            ctype = _sniff_image(body) or (r.headers.get("content-type") or "").lower()
+            if ctype.startswith("image/"):
+                postercache.put_later(u, body, ctype)
+                done += 1
+    await asyncio.gather(*[one(u) for u in urls], return_exceptions=True)
+    return done
+
+
+def _sniff_image(head: bytes) -> str:
+    head = head[:12]
+    if head.startswith(b"RIFF") and head[8:12] == b"WEBP":
+        return "image/webp"
+    if head[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if head[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if head[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    return ""
+
+
+def _poster_headers(host: str) -> dict:
+    headers = {"User-Agent": "Mozilla/5.0"}
+    if host.endswith("doubanio.com") or host.endswith("douban.com") or \
+            host.endswith("doubanio.viki.moe"):
+        headers["Referer"] = "https://movie.douban.com/"
+    return headers
 
 
 async def _serve_online_poster(tok_path: str, request: Request,
