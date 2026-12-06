@@ -70,6 +70,9 @@ class CatalogRootTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ProgressiveTotalTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        app._CATALOG_TOTAL_SEEN.clear()
+
     async def page(self, offset, n_back, cfg=None, loaded=0):
         async def window(cat, off, n):
             return [{"guid": f"{off + i:032d}", "title": f"片{off + i}"} for i in range(n_back)]
@@ -96,10 +99,15 @@ class ProgressiveTotalTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.page(98, 0), 98)
 
     async def test_late_first_page_does_not_shrink_total(self):
-        # Web 并发请求第 1、2 页，第 1 页晚到：已加载 44 条时不能再报 23
-        self.assertEqual(await self.page(0, 22, loaded=44), 45)
-        # 已加载很多时最多领先本页两页，避免一次铺几百个占位格
-        self.assertEqual(await self.page(0, 22, loaded=1000), 67)
+        app._CATALOG_TOTAL_SEEN.clear()
+        # 第 2 页先到报 45，第 1 页晚到不能再报 23
+        self.assertEqual(await self.page(22, 22), 45)
+        self.assertEqual(await self.page(0, 22), 45)
+
+    async def test_never_leads_by_prefetched_amount(self):
+        # 后台已预取很多也只报本次请求位置 + 1，避免前端连锁翻页
+        app._CATALOG_TOTAL_SEEN.clear()
+        self.assertEqual(await self.page(0, 22, loaded=1000), 23)
 
     async def test_switch_off_reports_estimate(self):
         self.assertEqual(await self.page(0, 22, {"catalog_progressive_total": False}), 5000)

@@ -7229,15 +7229,18 @@ async def _item_list_impl(request: Request, body: dict, aguid, client, parent):
             else:
                 # 只多报 1 项：前端只为已到的片子铺格子，滚到底才请求下一页
                 # （Web 端每页 50，原先领先两页会一次铺 150 格导致进页卡顿）。
-                # 但不能比服务端已加载的更少：Web 会并发发出第 1、2 页，若第 1 页
-                # 响应晚到，会用 51 覆盖第 2 页给的 101，前端就停在「共 51 项」
-                # 再也不往下翻。这里按已加载条数兜底，最多领先本页两页。
-                try:
-                    _loaded = int(catalog.loaded_count(ccat))
-                except Exception:  # noqa: BLE001
-                    _loaded = 0
-                _floor = min(_loaded, _end + 2 * page_size)
-                total = min(total, max(_end, _floor) + 1)
+                # Web 会并发发出第 1、2 页，若第 1 页响应晚到，会用 51 覆盖第 2 页
+                # 给的 101，前端就停在「共 51 项」。这里记住该类最近 30 秒内实际
+                # 报过的最大值（只来自真实请求的位置，绝不按后台预取量领先——
+                # 领先会让前端看到占位格就立刻要下一页，连锁翻完整个库）。
+                _now = time.time()
+                _prev_t, _prev_v = _CATALOG_TOTAL_SEEN.get(ccat, (0.0, 0))
+                _rep = _end + 1
+                if _now - _prev_t < 30 and _prev_v > _rep:
+                    _rep = _prev_v
+                else:
+                    _CATALOG_TOTAL_SEEN[ccat] = (_now, _rep)
+                total = min(total, _rep)
         if offset == 0:
             warm_catalog_briefs(briefs[:18])
             # 分类页首屏只预绑前 2 张可见线路卡：用户从分类点进影片时墙已
@@ -15831,6 +15834,7 @@ async def _warm_folder_bind_retry(guid: str, fut) -> None:
 
 
 _CATALOG_AHEAD: dict[str, int] = {}
+_CATALOG_TOTAL_SEEN: dict[str, tuple[float, int]] = {}
 
 
 def _kick_catalog_ahead(cat: str, end: int, page_size: int) -> None:
