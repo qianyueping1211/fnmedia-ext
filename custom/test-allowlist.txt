@@ -3,9 +3,7 @@
 # 复核要求：每次迁移上游版本时逐项复核并更新日期；超过 90 天未复核，门禁会给出提醒。
 # 共同原因：上游 GitHub 仓库是公开剥离版，私有页面/模块/维护者脚本不在源码中；
 # 这些测试断言的是私有构建内容，修改它们会让每次迁移上游都产生冲突。
-test_cards_live_in_their_functional_sections (test_admin_ui_features.AdminUiFeatureTests.test_cards_live_in_their_functional_sections) (element='drpyMgmt', page='importsub') | 私有 DRPY 管理卡已剥离 | 上游公开 DRPY 管理页或改为按能力 skip | 2026-11-28
 test_cards_live_in_their_functional_sections (test_admin_ui_features.AdminUiFeatureTests.test_cards_live_in_their_functional_sections) (element='jvmPill', page='pan') | 私有网盘页（pan）已剥离 | 上游公开网盘页或改为按能力 skip | 2026-11-28
-test_cards_live_in_their_functional_sections (test_admin_ui_features.AdminUiFeatureTests.test_cards_live_in_their_functional_sections) (element='nodePill', page='importsub') | 私有 Node/DRPY 状态已剥离 | 同上 | 2026-11-28
 test_android_runtime_ui_removed_and_sidebar_scrolls (test_admin_ui_features.AdminUiFeatureTests.test_android_runtime_ui_removed_and_sidebar_scrolls) | 断言私有 drpyProbe 等元素存在 | 同上 | 2026-11-28
 test_drpy_local_file_import_entry (test_admin_ui_features.AdminUiFeatureTests.test_drpy_local_file_import_entry) | 私有 DRPY 本地导入入口已剥离 | 同上 | 2026-11-28
 test_unique_ids_and_layout_preserved (test_admin_ui_features.AdminUiFeatureTests.test_unique_ids_and_layout_preserved) | 断言私有页面元素 id | 同上 | 2026-11-28

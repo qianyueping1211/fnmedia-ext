@@ -389,6 +389,7 @@ class Catalog:
         self._inflight: dict[tuple, asyncio.Future] = {}
         # "scope:cat" -> 去重缓冲（资源站分页会重复个别 vod）
         self._seen_guids: dict[str, set[str]] = {}
+        self._seen_titles: dict[str, set[str]] = {}   # custom: 跨源同名去重键
         self._dense: dict[str, list[dict]] = {}
         self._scanned_page: dict[str, int] = {}
         self._dense_count: dict[str, int] = {}
@@ -489,6 +490,7 @@ class Catalog:
             self._page_cache.clear()
             self._inflight.clear()
             self._seen_guids.clear()
+            self._seen_titles.clear()
             self._dense.clear()
             self._scanned_page.clear()
             self._dense_count.clear()
@@ -696,7 +698,7 @@ class Catalog:
                 # 清理已不再需要的作用域缓冲
                 valid_keys = set(new_routes.keys())
                 self._routes = new_routes
-                for d in (self._seen_guids, self._dense, self._scanned_page):
+                for d in (self._seen_guids, self._seen_titles, self._dense, self._scanned_page):
                     for k in list(d.keys()):
                         if k not in valid_keys:
                             d.pop(k, None)
@@ -919,6 +921,7 @@ class Catalog:
         sk = self._scope_key(scope, cat)
         pc = self.pagecount(cat, scope)
         seen = self._seen_guids.setdefault(sk, set())
+        seen_t = self._seen_titles.setdefault(sk, set())
         dense = self._dense.setdefault(sk, [])
         pg = self._scanned_page.get(sk, 0) + 1
         empty_streak = 0
@@ -941,11 +944,11 @@ class Catalog:
                 for b in rows:
                     gid = b.get("guid")
                     tk = _dup_key(b)
-                    if gid in seen or (tk and tk in seen):
+                    if gid in seen or (tk and tk in seen_t):
                         continue
                     seen.add(gid)
                     if tk:
-                        seen.add(tk)
+                        seen_t.add(tk)
                     dense.append(b)
                 self._scanned_page[sk] = p
             if hole_pg:
@@ -1218,8 +1221,9 @@ class Catalog:
                 v = _uniq
                 self._dense[k] = v
                 self._dense_count[k] = len(v)
-                self._seen_guids[k] = ({b.get("guid") for b in v if b.get("guid")}
-                                       | {_dup_key(b) for b in v if _dup_key(b)})
+                self._seen_guids[k] = {b.get("guid") for b in v
+                                       if b.get("guid")}
+                self._seen_titles[k] = {_dup_key(b) for b in v if _dup_key(b)}
                 self._scanned_page[k] = int(scanned.get(k) or 1)
         except Exception:
             pass
