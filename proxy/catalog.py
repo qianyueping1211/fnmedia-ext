@@ -1555,6 +1555,11 @@ class Catalog:
             pass
         return len(dense)
 
+    def loaded_count(self, cat: str, scope: str = AGG_SCOPE) -> int:
+        """custom: 该类已加载（去重后）的条数。"""
+        with self._lock:
+            return len(self._dense.get(self._scope_key(scope, cat)) or [])
+
     async def get_window(self, cat: str, offset: int, limit: int,
                          scope: str = AGG_SCOPE) -> list[dict]:
         """按“去重后的全局偏移”取一窗 brief，自动顺序跨 CMS 页，密集无重复。"""

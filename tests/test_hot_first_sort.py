@@ -69,7 +69,7 @@ class CatalogRootTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ProgressiveTotalTests(unittest.IsolatedAsyncioTestCase):
-    async def page(self, offset, n_back, cfg=None):
+    async def page(self, offset, n_back, cfg=None, loaded=0):
         async def window(cat, off, n):
             return [{"guid": f"{off + i:032d}", "title": f"片{off + i}"} for i in range(n_back)]
         c = dict(app.config.get(), **(cfg or {}))
@@ -82,6 +82,7 @@ class ProgressiveTotalTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(app.catalog, "total", return_value=5000), \
                 patch.object(app.catalog, "get_window", side_effect=window), \
                 patch.object(app.catalog, "promote_first", return_value=0), \
+                patch.object(app.catalog, "loaded_count", return_value=loaded), \
                 patch.object(app, "_catalog_card", side_effect=lambda b, cat: {"guid": b["guid"], "type": "TV", "title": b["title"]}), \
                 patch.object(app, "warm_catalog_briefs"):
             r = await app._item_list_impl(req(), body, app.fine_lib_guid("纪录片"), clientmod.Client(kind="web"), "")
@@ -92,6 +93,12 @@ class ProgressiveTotalTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.page(44, 22), 67)
         self.assertEqual(await self.page(88, 10), 99)
         self.assertEqual(await self.page(98, 0), 98)
+
+    async def test_late_first_page_does_not_shrink_total(self):
+        # Web 并发请求第 1、2 页，第 1 页晚到：已加载 44 条时不能再报 23
+        self.assertEqual(await self.page(0, 22, loaded=44), 45)
+        # 已加载很多时最多领先本页两页，避免一次铺几百个占位格
+        self.assertEqual(await self.page(0, 22, loaded=1000), 67)
 
     async def test_switch_off_reports_estimate(self):
         self.assertEqual(await self.page(0, 22, {"catalog_progressive_total": False}), 5000)
