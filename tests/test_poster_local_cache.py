@@ -86,5 +86,5 @@ class DisplayRemarksTests(unittest.TestCase):
         self.assertEqual(appmod._titled("野兽之心", "更新至HD"), "野兽之心")
         self.assertEqual(appmod._titled("逃出绝命街", "HD"), "逃出绝命街")
         self.assertEqual(appmod._titled("某电影", "更新至12集", True), "某电影")
-        self.assertEqual(appmod._titled("嫁金钗", "已完结"), "嫁金钗 ·已完结")
-        self.assertEqual(appmod._titled("谷雨", "更新至20集"), "谷雨 ·更新至20集")
+        self.assertEqual(appmod._titled("嫁金钗", "已完结"), "嫁金钗")
+        self.assertEqual(appmod._titled("谷雨", "更新至20集"), "谷雨")

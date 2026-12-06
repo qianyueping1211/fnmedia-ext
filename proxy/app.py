@@ -4603,8 +4603,8 @@ def _display_remarks(remarks: str, is_movie: bool = False) -> str:
 
 
 def _titled(title: str, remarks: str, is_movie: bool = False) -> str:
-    r = _display_remarks(remarks, is_movie)
-    return (title or "") + (f" ·{r}" if r else "")
+    # custom（用户要求）：卡片标题一律只显示片名，不拼任何状态/画质后缀。
+    return (title or "").strip()
 
 
 def _hot_card(brief: dict, cat: str) -> dict:
