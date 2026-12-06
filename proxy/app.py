@@ -19420,6 +19420,58 @@ def _cache_sizes() -> dict:
     return out
 
 
+@app.get("/v/api/ext/catalog/diag")
+async def ext_catalog_diag(request: Request):
+    """custom: 海量库诊断（只读，不含地址/令牌）。?cat=movie&probe=1
+    返回该类已加载条数、扫描游标、页缓存概况、取窗结果；probe=1 时逐个路由
+    现取第 1 页并报告耗时/条数/错误类型。"""
+    import catalog as _cm
+    cat = request.query_params.get("cat") or "movie"
+    scope = request.query_params.get("scope") or _cm.AGG_SCOPE
+    sk = catalog._scope_key(scope, cat)
+    out = {"cat": cat, "available": catalog.available(cat, scope) if hasattr(catalog, "available") else None,
+           "loaded": len(catalog._dense.get(sk) or []),
+           "scanned_page": catalog._scanned_page.get(sk),
+           "pagecount": catalog.pagecount(cat, scope),
+           "routes": [{"source_id": r.get("source_id"), "type_name": r.get("type_name"),
+                       "pagecount": r.get("pagecount")} for r in (catalog._routes.get(sk) or [])],
+           "pages": []}
+    now = time.time()
+    for (sc, c, pg), (ts, data, ttl) in list(catalog._page_cache.items()):
+        if sc == scope and c == cat:
+            out["pages"].append({"page": pg, "n": len(data or []), "age": int(now - ts), "ttl": ttl})
+    out["pages"].sort(key=lambda x: x["page"])
+    try:
+        w = await asyncio.wait_for(catalog.get_window(cat, 0, 50, scope), timeout=40)
+        out["window0"] = len(w)
+    except Exception as exc:  # noqa: BLE001
+        out["window0_err"] = type(exc).__name__
+    if request.query_params.get("probe") == "1":
+        probes = []
+        async with netutil.async_client(verify=False, timeout=_cm.HTTP_TIMEOUT) as cli:
+            for r in (catalog._routes.get(sk) or [])[:8]:
+                src = catalog._source_by_id(r.get("source_id"))
+                t0 = time.time()
+                item = {"source_id": r.get("source_id")}
+                if not src:
+                    item["err"] = "source_missing_or_disabled"
+                else:
+                    try:
+                        vods, pc = await _cm._fetch_category_page(cli, src, r.get("type_id"), 1,
+                                                                  timeout=_cm.HTTP_TIMEOUT)
+                        item.update(n=len(vods or []), pagecount=pc)
+                        try:
+                            item["briefs"] = len(catalog._briefs_from_vods(vods or [], src, r, scope, cat))
+                        except Exception as exc:  # noqa: BLE001
+                            item["briefs_err"] = f"{type(exc).__name__}: " + re.sub(r"https?://\S+", "<url>", str(exc))[:120]
+                    except Exception as exc:  # noqa: BLE001
+                        item["err"] = f"{type(exc).__name__}: " + re.sub(r"https?://\S+", "<url>", str(exc))[:120]
+                item["ms"] = int((time.time() - t0) * 1000)
+                probes.append(item)
+        out["probe"] = probes
+    return {"code": 0, "data": out}
+
+
 @app.get("/v/api/ext/cache")
 async def ext_cache_status(request: Request):
     data = _cache_sizes()
