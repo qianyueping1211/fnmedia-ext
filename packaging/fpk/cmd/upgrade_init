@@ -37,8 +37,14 @@ if [ -f "${FNMEDIA_REPO_DIR}/proxy/assets/guard-engine/build/guard-engine.jar" ]
 fi
 BACKUP_DIR="${TRIM_PKGVAR:-/tmp}/upgrade-backup"
 rm -rf "${BACKUP_DIR}"; mkdir -p "${BACKUP_DIR}"
+# custom: 海报本地缓存（可达数百 MB）不压缩进备份：整目录挪走，升级后挪回。
+# 同一文件系统时 mv 是瞬时的；挪不走就放弃缓存（下次浏览重新缓存），不影响升级。
+if [ -d "${FNMEDIA_REPO_DIR}/state/poster_cache" ]; then
+  mv "${FNMEDIA_REPO_DIR}/state/poster_cache" "${BACKUP_DIR}/poster_cache" >> "${FNMEDIA_LOG}" 2>&1 \
+    || rm -rf "${FNMEDIA_REPO_DIR}/state/poster_cache" "${BACKUP_DIR}/poster_cache"
+fi
 if [ -d "${FNMEDIA_REPO_DIR}/state" ]; then
-  tar --ignore-failed-read -czf "${BACKUP_DIR}/state.tar.gz" \
+  tar --ignore-failed-read --exclude='state/poster_cache' -czf "${BACKUP_DIR}/state.tar.gz" \
     -C "${FNMEDIA_REPO_DIR}" state >> "${FNMEDIA_LOG}" 2>&1 || true
 fi
 # custom: 与插件内热替换一致，同时保留用户自行导入的本地资产（Guard 源、spider jar、

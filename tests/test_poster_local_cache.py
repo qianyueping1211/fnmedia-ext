@@ -33,6 +33,8 @@ class PosterLocalCacheTests(unittest.IsolatedAsyncioTestCase):
         self.td = tempfile.TemporaryDirectory()
         self.env = patch.dict(os.environ, {"FNM_STATE_DIR": self.td.name})
         self.env.start()
+        appmod._POSTER_BAD.clear()
+        appmod._POSTER_INFLIGHT.clear()
 
     def tearDown(self):
         self.env.stop()
@@ -88,3 +90,34 @@ class DisplayRemarksTests(unittest.TestCase):
         self.assertEqual(appmod._titled("某电影", "更新至12集", True), "某电影")
         self.assertEqual(appmod._titled("嫁金钗", "已完结"), "嫁金钗")
         self.assertEqual(appmod._titled("谷雨", "更新至20集"), "谷雨")
+
+
+class PosterBadAndSingleFlightTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        appmod._POSTER_BAD.clear()
+        appmod._POSTER_INFLIGHT.clear()
+
+    async def asyncTearDown(self):
+        appmod._POSTER_BAD.clear()
+
+    async def test_dead_link_remembered(self):
+        resp = SimpleNamespace(status_code=404, content=b"", headers={})
+        fetch = AsyncMock(return_value=resp)
+        with patch.object(postercache, "_settings", return_value=(False, 500)), \
+                patch.object(appmod, "_poster_fetch", fetch):
+            await appmod._serve_online_poster(_tok(URL) + ".jpg", _req())
+            await appmod._serve_online_poster(_tok(URL) + ".jpg", _req())
+        self.assertEqual(fetch.await_count, 1)
+
+    async def test_concurrent_same_url_fetched_once(self):
+        async def slow(*a, **k):
+            await asyncio.sleep(0.1)
+            return SimpleNamespace(status_code=200, content=JPEG,
+                                   headers={"content-type": "image/jpeg"})
+        fetch = AsyncMock(side_effect=slow)
+        with patch.object(postercache, "_settings", return_value=(False, 500)), \
+                patch.object(appmod, "_poster_fetch", fetch):
+            rs = await asyncio.gather(*[appmod._serve_online_poster(_tok(URL) + ".jpg", _req())
+                                        for _ in range(5)])
+        self.assertEqual(fetch.await_count, 1)
+        self.assertTrue(all(r.body == JPEG for r in rs))

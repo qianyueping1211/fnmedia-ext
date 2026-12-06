@@ -22,6 +22,7 @@ import json
 import math
 import os
 import postercache
+from collections import OrderedDict
 import random
 import signal
 import subprocess
@@ -18919,6 +18920,49 @@ async def _poster_fetch(request: Request, url: str, headers: dict,
     raise RuntimeError("poster fetch failed")
 
 
+# custom: 海报回源单飞 + 失败短期记忆。
+# 同一张图被整面墙/多个客户端同时请求时只回源一次；确认取不到的图记住一段时间
+# （死链 6 小时、网络错误 10 分钟），期间直接回占位，避免每次都等 12 秒超时。
+_POSTER_INFLIGHT: dict[str, asyncio.Future] = {}
+_POSTER_BAD: "OrderedDict[str, float]" = OrderedDict()
+
+
+def _poster_known_bad(u: str) -> bool:
+    until = _POSTER_BAD.get(u)
+    if until is None:
+        return False
+    if until < time.time():
+        _POSTER_BAD.pop(u, None)
+        return False
+    return True
+
+
+def _poster_mark_bad(u: str, ttl: float) -> None:
+    _POSTER_BAD[u] = time.time() + float(ttl)
+    _POSTER_BAD.move_to_end(u)
+    while len(_POSTER_BAD) > 5000:
+        _POSTER_BAD.popitem(last=False)
+
+
+async def _poster_fetch_once(request: Request, u: str, headers: dict, host: str):
+    fut = _POSTER_INFLIGHT.get(u)
+    if fut is not None:
+        return await asyncio.shield(fut)
+    fut = asyncio.get_running_loop().create_future()
+    _POSTER_INFLIGHT[u] = fut
+    try:
+        r = await _poster_fetch(request, u, headers, host)
+        fut.set_result(r)
+        return r
+    except BaseException as exc:
+        if not fut.done():
+            fut.set_exception(exc)
+            fut.exception()   # 标记已取，避免无人等待时告警
+        raise
+    finally:
+        _POSTER_INFLIGHT.pop(u, None)
+
+
 async def _serve_online_poster(tok_path: str, request: Request,
                                landscape: bool | None = None) -> Response:
     # 兼容 /online/<token>.jpg 与官方图片前缀 /v/api/v1/sys/img/online/<token>.jpg
@@ -18948,14 +18992,19 @@ async def _serve_online_poster(tok_path: str, request: Request,
         headers["Referer"] = "https://movie.douban.com/"
     # custom（用户授权）：先查本地磁盘缓存，命中则不回源。
     cached = await postercache.get(u)
+    if cached is None and _poster_known_bad(u):
+        # 近期确认取不到的图（死链/图床挂了）直接回占位，不再每次等超时
+        return _failed_poster(want_landscape)
     try:
         if cached is not None:
             r = SimpleNamespace(status_code=200, content=cached[0],
                                 headers={"content-type": cached[1]})
         else:
-            r = await _poster_fetch(request, u, headers, host)
+            r = await _poster_fetch_once(request, u, headers, host)
         ctype = (r.headers.get("content-type") or "").lower()
         if r.status_code != 200 or not r.content:
+            if cached is None:
+                _poster_mark_bad(u, 6 * 3600 if r.status_code in (403, 404, 410) else 600)
             return _failed_poster(want_landscape)
         # 部分图床给 webp/jpg 标成 application/octet-stream，按魔数嗅探真实类型
         sniff = ""
@@ -18969,6 +19018,8 @@ async def _serve_online_poster(tok_path: str, request: Request,
         elif head[:6] in (b"GIF87a", b"GIF89a"):
             sniff = "image/gif"
         if not (ctype.startswith("image/") or sniff):
+            if cached is None:
+                _poster_mark_bad(u, 6 * 3600)
             return _failed_poster(want_landscape)
         ctype = ctype if ctype.startswith("image/") else sniff
         if cached is None:
@@ -18978,6 +19029,7 @@ async def _serve_online_poster(tok_path: str, request: Request,
         # 连接池耗尽或证书问题。只记录类型与摘要，不改变原有回退行为。
         _log.info("poster upstream failed host=%s err=%s: %s",
                   host, type(exc).__name__, str(exc)[:180])
+        _poster_mark_bad(u, 600)
         return _failed_poster(want_landscape)
 
     # 角标（网盘资源 / 源健康点）与横幅裁切（播放历史 backdrop）一次完成：

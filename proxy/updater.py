@@ -697,7 +697,8 @@ TARARGS=()
 [ -d "$ROOT/proxy/assets/catvod" ] && TARARGS+=(proxy/assets/catvod)
 [ -d "$ROOT/proxy/assets/drpy" ] && TARARGS+=(proxy/assets/drpy)
 if [ "${{#TARARGS[@]}}" -gt 0 ]; then
-  tar --ignore-failed-read -czf "$BK" -C "$ROOT" "${{TARARGS[@]}}" || true
+  # custom: 海报本地缓存（可达数百 MB）不进备份；热替换不动 state/，原地保留即可。
+  tar --ignore-failed-read --exclude='state/poster_cache' -czf "$BK" -C "$ROOT" "${{TARARGS[@]}}" || true
 fi
 ( cd "$ROOT" 2>/dev/null && find proxy -name '*local.json' -type f 2>/dev/null \
   | tar --ignore-failed-read -czf "$WORK/localjson-backup.tar.gz" -T - ) || true
