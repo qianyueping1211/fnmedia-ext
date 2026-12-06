@@ -1,0 +1,115 @@
+"""custom: 海量库分库分类开关 + 「全部资源」入口；分类与片子按热门资源优先排序。"""
+import json
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from starlette.requests import Request
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "proxy"))
+import app  # noqa: E402
+import catalog as catmod  # noqa: E402
+import client as clientmod  # noqa: E402
+
+LIB = app.CATALOG_LIB_GUIDS["movie"]
+
+
+def req():
+    return Request({"type": "http", "method": "POST", "path": "/v/api/v1/item/list",
+                    "query_string": b"", "headers": [], "app": app.app, "state": {}})
+
+
+class PromoteTests(unittest.TestCase):
+    def test_promote_first_is_stable_and_counts(self):
+        c = catmod.Catalog.__new__(catmod.Catalog)
+        import threading
+        c._lock = threading.RLock()
+        sk = c._scope_key(catmod.AGG_SCOPE, "tv")
+        c._dense = {sk: [{"title": t} for t in ("A", "热1", "B", "热2", "C")]}
+        hot = lambda b: b["title"].startswith("热")
+        self.assertEqual(c.hot_count("tv", hot), 2)
+        self.assertEqual(c.promote_first("tv", hot), 2)
+        self.assertEqual([b["title"] for b in c._dense[sk]], ["热1", "热2", "A", "B", "C"])
+
+
+class CatalogRootTests(unittest.IsolatedAsyncioTestCase):
+    async def root(self, cfg):
+        cards = [{"guid": app.fine_lib_guid(k), "type": "Directory", "title": t, "poster": ""}
+                 for k, t in (("动作片", "动作片"), ("喜剧片", "喜剧片"))]
+        hotn = {"动作片": 1, "喜剧片": 5}
+        briefs = [{"guid": "x" * 32, "title": "资源甲"}]
+
+        async def window(cat, off, n):
+            return briefs
+        c = dict(app.config.get(), **cfg)
+        with patch.object(app.config, "get", return_value=c), \
+                patch.object(app, "catalog_enabled", return_value=True), \
+                patch.object(app, "_viewer_can_open_lib", return_value=True), \
+                patch.object(app.catalog, "available", return_value=True), \
+                patch.object(app.catalog, "routes_stale", return_value=False), \
+                patch.object(app.catalog, "total", return_value=1), \
+                patch.object(app.catalog, "get_window", side_effect=window), \
+                patch.object(app.catalog, "promote_first", return_value=0), \
+                patch.object(app.catalog, "hot_count", side_effect=lambda k, f: hotn.get(k, 0)), \
+                patch.object(app.catalog, "cached_page_posters", return_value=[]), \
+                patch.object(app, "_fine_category_cards", return_value=cards), \
+                patch.object(app, "_catalog_card", side_effect=lambda b, cat: {"guid": b["guid"], "type": "TV", "title": b["title"]}), \
+                patch.object(app, "warm_catalog_briefs"):
+            r = await app._item_list_impl(req(), {}, LIB, clientmod.Client(kind="web"), "")
+        return [x["title"] for x in json.loads(r.body)["data"]["list"]]
+
+    async def test_default_categories_by_hotness_without_all_card(self):
+        self.assertEqual(await self.root({}), ["喜剧片", "动作片"])
+        self.assertEqual(await self.root({"catalog_fine_show_all": {"movie": True}}), ["全部资源", "喜剧片", "动作片"])
+
+    async def test_switches(self):
+        self.assertEqual(await self.root({"catalog_fine_categories": {"movie": False}}), ["资源甲"])
+        self.assertEqual(await self.root({"hot_first_sort": False}), ["动作片", "喜剧片"])
+
+
+class ProgressiveTotalTests(unittest.IsolatedAsyncioTestCase):
+    async def page(self, offset, n_back, cfg=None):
+        async def window(cat, off, n):
+            return [{"guid": f"{off + i:032d}", "title": f"片{off + i}"} for i in range(n_back)]
+        c = dict(app.config.get(), **(cfg or {}))
+        body = {"offset": offset, "page_size": 22}
+        with patch.object(app.config, "get", return_value=c), \
+                patch.object(app, "catalog_enabled", return_value=True), \
+                patch.object(app, "_viewer_can_open_lib", return_value=True), \
+                patch.object(app.catalog, "available", return_value=True), \
+                patch.object(app.catalog, "routes_stale", return_value=False), \
+                patch.object(app.catalog, "total", return_value=5000), \
+                patch.object(app.catalog, "get_window", side_effect=window), \
+                patch.object(app.catalog, "promote_first", return_value=0), \
+                patch.object(app, "_catalog_card", side_effect=lambda b, cat: {"guid": b["guid"], "type": "TV", "title": b["title"]}), \
+                patch.object(app, "warm_catalog_briefs"):
+            r = await app._item_list_impl(req(), body, app.fine_lib_guid("纪录片"), clientmod.Client(kind="web"), "")
+        return json.loads(r.body)["data"]["total"]
+
+    async def test_total_grows_one_item_ahead(self):
+        self.assertEqual(await self.page(0, 22), 23)
+        self.assertEqual(await self.page(44, 22), 67)
+        self.assertEqual(await self.page(88, 10), 99)
+        self.assertEqual(await self.page(98, 0), 98)
+
+    async def test_switch_off_reports_estimate(self):
+        self.assertEqual(await self.page(0, 22, {"catalog_progressive_total": False}), 5000)
+
+
+class HotCategoryOrderTests(unittest.TestCase):
+    def test_hot_categories_sorted_by_rank_weight(self):
+        items = [{"guid": str(i), "title": t, "subtitle": s, "tags": [], "cover": ""}
+                 for i, (t, s) in enumerate([("泰1", "2026 / 泰国 / 剧情"), ("港1", "2026 / 中国香港 / 剧情"),
+                                             ("港2", "2026 / 中国香港 / 剧情")])]
+        cfg = dict(app.config.get(), hot_fine_show_all=False)
+        with patch.object(app.config, "get", return_value=cfg), \
+                patch.object(app.chart_cache, "items", return_value=items), \
+                patch.object(app, "_hot_cms_facets", return_value=((), ())):
+            titles = [c["title"] for c in app._hot_category_cards("tv", clientmod.Client(kind="web"), "lib", "热门剧集")]
+        # 其他地区：1/1=1.0；港台剧：1/2+1/3≈0.83 → 其他地区在前（均非置顶分类）
+        self.assertEqual(titles, ["其他地区", "港台剧"])
+
+
+if __name__ == "__main__":
+    unittest.main()
