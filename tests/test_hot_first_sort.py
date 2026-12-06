@@ -1,4 +1,5 @@
 """custom: 海量库分库分类开关 + 「全部资源」入口；分类与片子按热门资源优先排序。"""
+import asyncio
 import json
 import sys
 import unittest
@@ -154,3 +155,24 @@ class YearThenHotTests(unittest.TestCase):
         self.assertEqual(n, 3)
         self.assertEqual([b["t"] for b in c._dense[sk]],
                          ["新热", "新冷", "老热", "老A", "百家讲坛", "无年份"])
+
+
+class CatalogAheadTests(unittest.IsolatedAsyncioTestCase):
+    async def test_prefetch_next_window_single_flight(self):
+        calls = []
+
+        async def gw(cat, off, n):
+            calls.append((cat, off, n))
+            return []
+        app._CATALOG_AHEAD.clear()
+        with patch.object(app.catalog, "loaded_count", return_value=50), \
+                patch.object(app.catalog, "get_window", side_effect=gw):
+            app._kick_catalog_ahead("tv", 50, 50)
+            app._kick_catalog_ahead("tv", 50, 50)      # 在途：不重复
+            await asyncio.sleep(0.5)
+        self.assertEqual(calls, [("tv", 50, 50)])
+        with patch.object(app.catalog, "loaded_count", return_value=100), \
+                patch.object(app.catalog, "get_window", side_effect=gw):
+            app._kick_catalog_ahead("tv", 50, 50)      # 已备好：不再取
+            await asyncio.sleep(0.4)
+        self.assertEqual(len(calls), 1)

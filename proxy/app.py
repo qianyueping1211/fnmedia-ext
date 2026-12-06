@@ -7253,6 +7253,10 @@ async def _item_list_impl(request: Request, body: dict, aguid, client, parent):
                     _bg_task(_prefetch_catalog_page2(ccat))
                 except Exception:  # noqa: BLE001
                     pass
+        if briefs and _dpred is None and not _is_cards:
+            # custom: 滚动预取——本页返回后后台再备好下一窗，用户滚到底时直接命中，
+            # 不用等一轮跨源翻页（每类同时只跑一个，只领先一窗，有界）。
+            _kick_catalog_ahead(ccat, offset + len(briefs), page_size)
         return JSONResponse({"code": 0, "msg": "", "data": {
             "mdb_name": mdb_name, "mdb_category": mdb_cat, "top_dir": "",
             "dir": "", "total": total, "list": rows,
@@ -15822,6 +15826,36 @@ async def _warm_folder_bind_retry(guid: str, fut) -> None:
         pass
     finally:
         _FOLDER_WARM_RETRIES.discard(guid)
+
+
+_CATALOG_AHEAD: dict[str, int] = {}
+
+
+def _kick_catalog_ahead(cat: str, end: int, page_size: int) -> None:
+    """custom: 后台把海量列表预取到 end + page_size（单类单飞、只领先一窗）。"""
+    want = int(end) + max(1, int(page_size))
+    try:
+        if catalog.loaded_count(cat) >= want or _CATALOG_AHEAD.get(cat, 0) >= want:
+            return
+    except Exception:  # noqa: BLE001
+        return
+    if cat in _CATALOG_AHEAD:
+        return
+    _CATALOG_AHEAD[cat] = want
+
+    async def job():
+        try:
+            await asyncio.sleep(0.3)   # 让出给本次响应与首卡线路预绑
+            await asyncio.wait_for(catalog.get_window(cat, int(end), max(1, int(page_size))),
+                                   timeout=60)
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            _CATALOG_AHEAD.pop(cat, None)
+    try:
+        _bg_task(job())
+    except Exception:  # noqa: BLE001
+        _CATALOG_AHEAD.pop(cat, None)
 
 
 async def _prefetch_catalog_page2(cat: str) -> None:
