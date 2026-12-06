@@ -21,6 +21,7 @@ import importlib
 import json
 import math
 import os
+import postercache
 import random
 import signal
 import subprocess
@@ -4585,6 +4586,27 @@ def _brief_poster_badged(brief: dict) -> str:
         return inj._poster(cover)
 
 
+# custom: 卡片标题后缀只保留对剧集有意义的状态（更新至12集/已完结），电影和纯画质
+# 标记（HD/更新至HD/1080P/中字…）不再拼进标题，避免「野兽之心 ·更新至HD」这类怪名。
+_QUALITY_ONLY_RE = re.compile(
+    r"^(?:更新至|更新|已更新|状态[:：]?)?[\s/|·,，]*(?:(?:hd|高清|超清|标清|蓝光|原画|"
+    r"bd|bdrip|web-?dl|tc|ts|hdtc|hdts|hdr|dv|杜比|\d{3,4}p|[248]k|正片|完整版|"
+    r"中字|中文字幕|国语|粤语|英语|日语|韩语|双语|中英双字|国英双语|无水印|抢先版|"
+    r"枪版|版|无删减|未删减)[\s/|·,，+-]*)+$", re.I)
+
+
+def _display_remarks(remarks: str, is_movie: bool = False) -> str:
+    r = (remarks or "").strip()
+    if not r or is_movie or _QUALITY_ONLY_RE.match(r):
+        return ""
+    return r
+
+
+def _titled(title: str, remarks: str, is_movie: bool = False) -> str:
+    r = _display_remarks(remarks, is_movie)
+    return (title or "") + (f" ·{r}" if r else "")
+
+
 def _hot_card(brief: dict, cat: str) -> dict:
     row = inj.search_item(brief)
     # 海报墙角标：网盘资源 + 源健康点（烧进海报图，原生库无需改 UI）
@@ -4597,7 +4619,7 @@ def _hot_card(brief: dict, cat: str) -> dict:
     # 媒体库内不再重复显示【在线】前缀，让海报墙更接近原生媒体库体验
     title = (brief.get("title") or "").strip()
     remarks = (brief.get("remarks") or "").strip()
-    row["title"] = title + (f" ·{remarks}" if remarks else "")
+    row["title"] = _titled(title, remarks, row.get("type") == "Movie")
     row["ancestor_guid"] = HOT_LIB_GUIDS[cat]
     row["ancestor_name"] = hot_cat_title(cat)
     row["ancestor_category"] = hot_cat_category(cat)
@@ -4948,7 +4970,7 @@ def _catalog_card(brief: dict, cat: str) -> dict:
     row = inj.search_item(brief)
     title = (brief.get("title") or "").strip()
     remarks = (brief.get("remarks") or "").strip()
-    row["title"] = title + (f" ·{remarks}" if remarks else "")
+    row["title"] = _titled(title, remarks, row.get("type") == "Movie")
     row["ancestor_guid"] = CATALOG_LIB_GUIDS.get(cat) or fine_lib_guid(cat)
     row["ancestor_name"] = (catalogmod.catalog_title(cat)
                             if cat in CATALOG_LIB_GUIDS
@@ -6846,8 +6868,8 @@ async def _item_list_impl(request: Request, body: dict, aguid, client, parent):
         rows = []
         for b in briefs:
             row = inj.search_item(b)
-            row["title"] = (b.get("title") or "") + (
-                f" ·{b['remarks']}" if b.get("remarks") else "")
+            row["title"] = _titled(b.get("title") or "", b.get("remarks") or "",
+                                   row.get("type") == "Movie")
             row["ancestor_guid"] = aguid
             row["ancestor_name"] = lib_name
             row["ancestor_category"] = "Mix"
@@ -8769,8 +8791,8 @@ def _favorite_card(rec: dict) -> dict | None:
     brief = store.get_title_by_guid(guid)
     if brief:
         row = inj.search_item(brief)
-        row["title"] = inj._f(brief, "title") + (
-            f" ·{inj._f(brief, 'remarks')}" if inj._f(brief, "remarks") else "")
+        row["title"] = _titled(inj._f(brief, "title"), inj._f(brief, "remarks"),
+                               row.get("type") == "Movie")
     elif chart_cache.is_chart_guid(guid):
         meta = chart_cache.get_guid(guid) or {}
         if not meta:
@@ -18276,8 +18298,14 @@ async def _serve_online_poster(tok_path: str, request: Request,
     if host.endswith("doubanio.com") or host.endswith("douban.com") or \
             host.endswith("doubanio.viki.moe"):
         headers["Referer"] = "https://movie.douban.com/"
+    # custom（用户授权）：先查本地磁盘缓存，命中则不回源。
+    cached = await postercache.get(u)
     try:
-        r = await _poster_fetch(request, u, headers, host)
+        if cached is not None:
+            r = SimpleNamespace(status_code=200, content=cached[0],
+                                headers={"content-type": cached[1]})
+        else:
+            r = await _poster_fetch(request, u, headers, host)
         ctype = (r.headers.get("content-type") or "").lower()
         if r.status_code != 200 or not r.content:
             return _failed_poster(want_landscape)
@@ -18295,6 +18323,8 @@ async def _serve_online_poster(tok_path: str, request: Request,
         if not (ctype.startswith("image/") or sniff):
             return _failed_poster(want_landscape)
         ctype = ctype if ctype.startswith("image/") else sniff
+        if cached is None:
+            postercache.put_later(u, r.content, sniff or ctype)
     except Exception as exc:
         # 诊断海报回源异常：原实现直接吞异常回占位，无法区分连接超时、读超时、
         # 连接池耗尽或证书问题。只记录类型与摘要，不改变原有回退行为。
@@ -18319,9 +18349,10 @@ async def _serve_online_poster(tok_path: str, request: Request,
                     out_bytes, out_type = decorated, "image/jpeg"
         except Exception:  # noqa: BLE001
             pass
+    # custom（用户授权）：海报 URL 由源地址编码而来、内容不变，浏览器强缓存 30 天。
     return Response(content=out_bytes, status_code=200,
                     media_type=out_type,
-                    headers={"Cache-Control": "max-age=86400",
+                    headers={"Cache-Control": "public, max-age=2592000, immutable",
                              "Access-Control-Allow-Origin": "*"})
 
 
@@ -18605,7 +18636,13 @@ def _cache_sizes() -> dict:
 
 @app.get("/v/api/ext/cache")
 async def ext_cache_status(request: Request):
-    return {"code": 0, "data": _cache_sizes()}
+    data = _cache_sizes()
+    try:  # custom：海报本地缓存（独立线程池统计，不占默认池）
+        data["posters"] = await asyncio.get_running_loop().run_in_executor(
+            postercache._POOL, postercache.usage_sync)
+    except Exception:  # noqa: BLE001
+        pass
+    return {"code": 0, "data": data}
 
 
 @app.post("/v/api/ext/cache/clear")
@@ -18648,6 +18685,12 @@ async def ext_cache_clear(request: Request):
             sourcehealth.reset(); done.append("health")
         except Exception:
             pass
+    if "posters" in targets:
+        # custom：海报本地磁盘缓存
+        try:
+            await postercache.clear(); done.append("posters")
+        except Exception as exc:  # noqa: BLE001
+            failed.append({"target": "posters", "reason": str(exc) or type(exc).__name__})
     if "titles" in targets:
         need_restart = True
         done.append("titles")
@@ -18667,7 +18710,7 @@ async def ext_cache_clear(request: Request):
             os.system("systemctl restart fnmedia-ext >/dev/null 2>&1 &")
 
         threading.Thread(target=_clear_titles_restart, daemon=True).start()
-    _names = {"artwork": "TMDB 剧照与元数据"}
+    _names = {"artwork": "TMDB 剧照与元数据", "posters": "海报缓存"}
     msg = ("已清除：" + "、".join(_names.get(x, x) for x in done)) if done else "未清除任何缓存"
     if failed:
         msg += "；失败：" + "、".join(f'{_names.get(f["target"], f["target"])}（{f["reason"]}）' for f in failed)

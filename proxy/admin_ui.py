@@ -3890,6 +3890,7 @@ async function loadCacheStatus(){
       ["search","搜索结果内存缓存",d.search&&(d.search.entries+" 条"),"即时清空不重启"],
       ["health","源健康画像",d.health&&(d.health.entries+" 源"),"清空后重新画像"],
       ["artwork","TMDB 剧照与元数据",d.artwork&&fmtB(d.artwork.bytes),"不影响设置与播放记录"],
+      ["posters","海报本地缓存",d.posters&&(fmtB(d.posters.bytes)+" · "+d.posters.files+" 张"),"保留 30 天，上限 500MB"],
     ];
     box.innerHTML=items.map(([k,label,val,note])=>`<div class="cache-item">
       <div class="cn">${label}</div><div class="cv">${val||"-"}<br><span style="opacity:.7">${note}</span></div>
@@ -3897,7 +3898,7 @@ async function loadCacheStatus(){
   }catch(e){box.innerHTML='<div class="muted sm">读取失败</div>';}
 }
 async function clearCaches(targets){
-  const labels={titles:"在线资源缓存（会重启服务）",charts:"热门榜单",catalog:"海量库",search:"搜索缓存",health:"源健康画像",artwork:"TMDB 剧照与元数据缓存"};
+  const labels={titles:"在线资源缓存（会重启服务）",charts:"热门榜单",catalog:"海量库",search:"搜索缓存",health:"源健康画像",artwork:"TMDB 剧照与元数据缓存",posters:"海报本地缓存"};
   const names=targets.map(t=>labels[t]||t).join("、");
   if(!await uiConfirm({title:"确认清空",body:"确定清除："+names+" ？",danger:true}))return;
   let r;

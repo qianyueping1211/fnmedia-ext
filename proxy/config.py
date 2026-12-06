@@ -214,6 +214,9 @@ DEFAULTS = {
     "direct_play_probe": True,
     # 直连资格探测结果的内存记忆时长（秒）；失败域名在此时长内直接回退中转。
     "direct_play_probe_ttl": 30 * 60,
+    # custom（用户授权）：海报本地磁盘缓存（30 天，超限按最久未用淘汰）
+    "poster_local_cache": True,
+    "poster_local_cache_mb": 500,
 }
 
 # 已废弃、需从旧配置里清除的键（含曾引入后又移除的海报/冠军磁盘缓存）
