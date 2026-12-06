@@ -462,8 +462,13 @@ async def _fetch_class_list(client: httpx.AsyncClient, source: dict) -> list[dic
 
 async def _fetch_category_page(client: httpx.AsyncClient, source: dict,
                                type_id, page: int,
-                               timeout: float = HTTP_TIMEOUT) -> tuple[list, int]:
-    """返回 (本页 vod 列表, 该分类总页数)。"""
+                               timeout: float = HTTP_TIMEOUT,
+                               fill: bool = True) -> tuple[list, int]:
+    """返回 (本页 vod 列表, 该分类总页数)。
+
+    fill=False（上游 1.4.6 _load_page 对单源独立库传入）：不为缺播放地址的条目补详情。
+    注意：上游 1.4.6 调用处带 fill 参数而函数本身没有，导致每次取页都 TypeError、
+    海量库全空；这里补上该参数。"""
     base = _cms_root(source["api"])
     # 注意：分类深翻不能带 h 参数（部分源加 h 后返回空/pagecount=0）。
     # 上游 1.4.32：ac 由 providers.cms_list 自适应（V8/魔改 detail、CMS10 videolist），
@@ -477,7 +482,7 @@ async def _fetch_category_page(client: httpx.AsyncClient, source: dict,
     if j.get("code") not in (1, "1", None) and not isinstance(j.get("list"), list):
         return [], 0
     vods = [v for v in (j.get("list") or []) if isinstance(v, dict)]
-    if vods and not any(str(v.get("vod_play_url") or "").strip() for v in vods):
+    if fill and vods and not any(str(v.get("vod_play_url") or "").strip() for v in vods):
         try:
             await providers.fill_play_details(client, base, vods, timeout=timeout)
         except Exception:
@@ -549,6 +554,8 @@ class Catalog:
         self._identity: "OrderedDict[str, dict]" = OrderedDict()
         self._identity_dirty = False
         self._identity_saved = 0.0
+        # custom: 上游 1.4.6 只在 reset() 里初始化，首屏快照落盘每次 AttributeError
+        self._pages_saved = 0.0
         # 线路墙首屏原始快照（stream/list 复用，避免重复深翻）
         self._stream_raws: dict | None = None
         # 快照加载必须在全部缓冲字典初始化之后：此前放在 __init__ 前段，
