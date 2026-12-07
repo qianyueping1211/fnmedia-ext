@@ -556,6 +556,9 @@ class Catalog:
         self._identity_saved = 0.0
         # custom: 上游 1.4.6 只在 reset() 里初始化，首屏快照落盘每次 AttributeError
         self._pages_saved = 0.0
+        self._bg_refreshing: set = set()
+        # custom: 上游 1.4.6 用到但未初始化（独立库交错流落盘的非阻塞锁）
+        self._stream_save_lock = threading.Lock()
         # 线路墙首屏原始快照（stream/list 复用，避免重复深翻）
         self._stream_raws: dict | None = None
         # 快照加载必须在全部缓冲字典初始化之后：此前放在 __init__ 前段，
@@ -1598,6 +1601,37 @@ class Catalog:
                 return matched[offset:want], True
         exhausted = len(matched) < want
         return matched[offset:want], exhausted
+
+    def _refresh_page_bg(self, scope: str, cat: str, page: int, key) -> None:
+        """custom: 上游 1.4.6 调用了此方法却没有提供实现（公开源码缺失），首屏缓存
+        一过期 get_page 就抛 AttributeError，翻页循环把第 1 页当空洞，整个海量库
+        变空。这里补上：后台单飞重抓该页，抓到非空才覆盖缓存，失败保留旧列表。"""
+        with self._lock:
+            if key in self._inflight or key in self._bg_refreshing:
+                return
+            self._bg_refreshing.add(key)
+
+        async def work():
+            try:
+                briefs = await self._load_page(scope, cat, page)
+                if briefs:
+                    with self._lock:
+                        self._page_cache[key] = (time.time(), briefs, PAGE_TTL)
+                    if page == 1:
+                        try:
+                            await asyncio.to_thread(self._save_pages_state)
+                        except Exception:  # noqa: BLE001
+                            pass
+            except Exception:  # noqa: BLE001
+                pass
+            finally:
+                with self._lock:
+                    self._bg_refreshing.discard(key)
+        try:
+            _bg_task(work())
+        except Exception:  # noqa: BLE001
+            with self._lock:
+                self._bg_refreshing.discard(key)
 
     async def get_page(self, cat: str, page: int, scope: str = AGG_SCOPE) -> list[dict]:
         """取某作用域某大类第 page 页（1 起）的可播放 brief 列表（已入库）。"""

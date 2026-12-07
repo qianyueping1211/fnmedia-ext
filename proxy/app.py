@@ -19441,9 +19441,22 @@ async def ext_catalog_diag(request: Request):
         if sc == scope and c == cat:
             out["pages"].append({"page": pg, "n": len(data or []), "age": int(now - ts), "ttl": ttl})
     out["pages"].sort(key=lambda x: x["page"])
+    _now2 = time.time()
+    _bad_hosts: dict[str, int] = {}
+    for _u, _until in list(_POSTER_BAD.items()):
+        if _until > _now2:
+            _h = urllib.parse.urlsplit(_u).netloc
+            _bad_hosts[_h] = _bad_hosts.get(_h, 0) + 1
+    out["poster_bad_hosts"] = dict(sorted(_bad_hosts.items(), key=lambda x: -x[1])[:10])
     try:
         w = await asyncio.wait_for(catalog.get_window(cat, 0, 50, scope), timeout=40)
         out["window0"] = len(w)
+        _ph: dict[str, int] = {}
+        for _b in w:
+            _u = _poster_src_of_brief(_b)
+            _h = urllib.parse.urlsplit(_u).netloc if _u else "(无海报)"
+            _ph[_h] = _ph.get(_h, 0) + 1
+        out["window0_poster_hosts"] = _ph
     except Exception as exc:  # noqa: BLE001
         out["window0_err"] = type(exc).__name__
     if request.query_params.get("probe") == "1":
