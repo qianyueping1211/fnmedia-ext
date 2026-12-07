@@ -146,7 +146,7 @@ def _cache_cfg() -> tuple[int, int, float]:
     """读取 titles.json 缓存裁剪/落盘策略（条数上限、字节上限、防抖秒）。
     config 在函数内导入，避免与 config->providers 形成模块加载环。"""
     try:
-        import config
+        from config import config   # custom: 模块里导出的是实例 config.config
         c = config.get()
         max_n = int(c.get("titles_cache_max_entries", _MAX_TITLES))
         max_mb = float(c.get("titles_cache_max_mb", 4))
@@ -257,8 +257,9 @@ class Store:
                     if not self._dirty:
                         continue
                     since = time.time() - self._dirty_at
+                    waited = time.time() - (getattr(self, "_dirty_first", 0.0) or self._dirty_at)
                     _, _, debounce = _cache_cfg()
-                if since < debounce:
+                if since < debounce and waited < max(30.0, debounce):
                     continue
                 self._flush_now()
             except Exception:
@@ -268,8 +269,11 @@ class Store:
         """标记脏并请求后台合并写；搜索热路径不做任何磁盘 IO。"""
         now = time.time()
         with self._lock:
-            if not self._dirty:
-                self._dirty_at = now
+            # custom: 调用方常先置 _dirty=True 再调用，旧写法据此跳过计时 → 防抖失效、
+            # 每次写入 0.25s 后就全量落盘。改为每次顺延，并以首次变脏起最多 30 秒兜底。
+            if not self._dirty or not getattr(self, "_dirty_first", 0.0):
+                self._dirty_first = now
+            self._dirty_at = now
             self._dirty = True
         self._ensure_writer()
 
@@ -752,6 +756,7 @@ class Store:
                         return False
                     # 先关闭本批次：快照之后的新写入必须重新标脏，不能被写完后盲清掉。
                     self._dirty = False
+                    self._dirty_first = 0.0
                     titles, orig = self._snapshot_capped()
                 self._state.parent.mkdir(parents=True, exist_ok=True)
                 data = json.dumps({"titles": titles, "orig": orig},

@@ -20364,11 +20364,14 @@ async def ext_set_subscription_proxy(request: Request):
     if px:
         try:
             import httpx as _httpx
-            with _httpx.Client(trust_env=False, verify=False, timeout=12,
-                               **subfetch._proxy_kwargs(px)) as cli:
-                rr = cli.get("https://www.gstatic.com/generate_204")
-                test_ok = rr.status_code in (200, 204)
-                test_msg = f"HTTP {rr.status_code}"
+
+            def _probe():   # custom: 同步探测放线程，代理不通时不卡住整站 12 秒
+                with _httpx.Client(trust_env=False, verify=False, timeout=12,
+                                   **subfetch._proxy_kwargs(px)) as cli:
+                    return cli.get("https://www.gstatic.com/generate_204").status_code
+            _code = await asyncio.to_thread(_probe)
+            test_ok = _code in (200, 204)
+            test_msg = f"HTTP {_code}"
         except Exception as exc:  # noqa: BLE001
             test_msg = f"{type(exc).__name__}: {str(exc)[:100]}"
     return {"code": 0, "msg": "",

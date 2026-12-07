@@ -2249,7 +2249,7 @@ const FEAT_DDUO=false,FEAT_ADULT=false;
 
 function toast(m,kind){const t=$("toast");t.textContent=m;t.className="show "+(kind==="fail"?"fail":"ok");
   clearTimeout(window._tt);window._tt=setTimeout(()=>t.className="",2200);}
-function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));}
+function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
 async function jget(p,headers){const r=await fetch(p,{headers:headers||{}});
   if(r.status===403){const j=await r.json().catch(()=>null);
     if(j&&String(j.msg||"").includes("管理员")){
@@ -2479,7 +2479,7 @@ function renderUpdate(r){
   const busy=["checking","downloading","installing"].includes(r.status);
   const body=$u("updBody"),actions=$u("updActions"),btn=$u("updBtn"),
         prog=$u("updProgress"),link=$u("updLink");
-  if(link){if(u&&u.html_url){link.href=u.html_url;link.style.display="";}else{link.style.display="none";}}
+  if(link){if(u&&u.html_url&&/^https:\/\//i.test(String(u.html_url))){link.href=u.html_url;link.style.display="";}else{link.style.display="none";}}
   if(busy){
     body.innerHTML='<span style="color:var(--ok,#16a34a)">'+esc(r.progress||"处理中…")+'</span>';
     actions.style.display="flex";btn.style.display="none";
