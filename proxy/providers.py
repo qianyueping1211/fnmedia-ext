@@ -520,6 +520,11 @@ async def fill_play_details(client: httpx.AsyncClient, api: str, vods: list[dict
                 v["vod_play_url"] = hit["vod_play_url"]
                 if hit.get("vod_play_from"):
                     v["vod_play_from"] = hit["vod_play_from"]
+                # custom: 列表接口（ac=list）常不带海报/年份/简介，详情里有就一并补上，
+                # 否则海量库整页卡片没有海报。
+                for k, val in hit.items():
+                    if val not in (None, "") and not v.get(k):
+                        v[k] = val
         cmscompat.remember(api, ids_key=st["ids_key"])
         return
 

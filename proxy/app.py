@@ -19465,11 +19465,16 @@ async def ext_catalog_diag(request: Request):
         w = await asyncio.wait_for(catalog.get_window(cat, 0, 50, scope), timeout=40)
         out["window0"] = len(w)
         _ph: dict[str, int] = {}
+        _srcs: dict[str, int] = {}
         for _b in w:
+            _sid = str(_b.get("provider") or _b.get("source_id") or _b.get("sid") or "?")
+            _srcs[_sid] = _srcs.get(_sid, 0) + 1
             _u = _poster_src_of_brief(_b)
             _h = urllib.parse.urlsplit(_u).netloc if _u else "(无海报)"
             _ph[_h] = _ph.get(_h, 0) + 1
         out["window0_poster_hosts"] = _ph
+        out["window0_sources"] = _srcs
+        out["window0_sample_keys"] = sorted((w[0] or {}).keys())[:40] if w else []
     except Exception as exc:  # noqa: BLE001
         out["window0_err"] = type(exc).__name__
     if request.query_params.get("probe") == "1":
@@ -19485,7 +19490,9 @@ async def ext_catalog_diag(request: Request):
                     try:
                         vods, pc = await _cm._fetch_category_page(cli, src, r.get("type_id"), 1,
                                                                   timeout=_cm.HTTP_TIMEOUT)
-                        item.update(n=len(vods or []), pagecount=pc)
+                        item.update(n=len(vods or []), pagecount=pc,
+                                    with_pic=sum(1 for v in (vods or []) if str(v.get("vod_pic") or "").strip()),
+                                    pic_http=sum(1 for v in (vods or []) if str(v.get("vod_pic") or "").startswith("http")))
                         try:
                             item["briefs"] = len(catalog._briefs_from_vods(vods or [], src, r, scope, cat))
                         except Exception as exc:  # noqa: BLE001
