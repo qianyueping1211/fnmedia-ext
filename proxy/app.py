@@ -3030,6 +3030,19 @@ async def lifespan(app: FastAPI):
             _log.info("hongguo source renamed")
     except Exception as exc:  # noqa: BLE001
         _log.warning("hongguo source rename failed: %r", exc)
+    try:
+        # custom: 红果容器改用固定名 hongguo-web（后台线程，不阻塞启动）
+        import hongguo_deploy as _hgd
+
+        async def _hg_rename():
+            try:
+                if await asyncio.to_thread(_hgd.ensure_container_name):
+                    _log.info("hongguo container renamed")
+            except Exception as exc:  # noqa: BLE001
+                _log.warning("hongguo container rename failed: %r", exc)
+        _bg_task(_hg_rename())
+    except Exception:  # noqa: BLE001
+        pass
     # 启动孤儿清扫：重启后内存表为空，宽限外的 .mkv 必然是孤儿。
     try:
         _relay_sweep_all(set())

@@ -58,12 +58,32 @@ def _run(args: list[str], *, timeout: int = 30) -> subprocess.CompletedProcess:
                           timeout=timeout, check=False)
 
 
+# custom: 固定容器名（compose 默认会生成 hongguo-web-hongguo-web-1）
+CONTAINER_NAME = "hongguo-web"
+
+
+def ensure_container_name() -> bool:
+    """custom: 已部署且容器名仍是 compose 默认名时，重写 compose 并 up -d 重建为
+    固定名 hongguo-web（数据卷保留）。返回是否执行了重建。"""
+    if not COMPOSE.is_file() or not shutil.which("docker"):
+        return False
+    st = container_status()
+    if not st.get("exists") or st.get("name") == CONTAINER_NAME:
+        return False
+    _write_compose()
+    r = subprocess.run(["docker", "compose", "-f", str(COMPOSE), "up", "-d",
+                        "--remove-orphans"], cwd=HOME, capture_output=True,
+                       text=True, timeout=300, check=False)
+    return r.returncode == 0
+
+
 def _compose_text(image: str | None = None) -> str:
     token = os.environ.get("HONGGUO_TOKEN", "")
     token_line = f'      TOKEN: "{token}"\n' if token else ""
     return (
         "services:\n"
         "  hongguo-web:\n"
+        f"    container_name: {CONTAINER_NAME}\n"
         f"    image: {image or IMAGE}\n"
         "    ports:\n"
         f"      - \"127.0.0.1:{HOST_PORT}:8787\"\n"
@@ -459,9 +479,10 @@ def _repair_work(ensure_source) -> None:
                     text=True, timeout=300, check=False)
             if up.returncode != 0:
                 raise RuntimeError("容器启动失败，请查看 deploy.log")
-        elif not container.get("running") or not container.get("healthy"):
+        elif (not container.get("running") or not container.get("healthy")
+              or container.get("name") != CONTAINER_NAME):
             _stage("starting")
-            # up -d 会按新的 compose（例如端口改动）重建容器；数据卷保留。
+            # up -d 会按新的 compose（例如端口改动、固定容器名）重建容器；数据卷保留。
             with LOG.open("a", encoding="utf-8") as log:
                 subprocess.run(["docker", "compose", "-f", str(COMPOSE),
                                 "up", "-d"], cwd=HOME, stdout=log,

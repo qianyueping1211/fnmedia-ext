@@ -109,3 +109,22 @@ class HongguoNameTests(unittest.TestCase):
                 patch.object(app.config, "update_source") as up:
             self.assertFalse(app._rename_legacy_hongguo_source())
         up.assert_not_called()
+
+
+class HongguoContainerNameTests(unittest.TestCase):
+    def test_compose_has_fixed_container_name(self):
+        self.assertIn("container_name: hongguo-web\n", hongguo_deploy._compose_text("img"))
+
+    def test_rename_only_when_default_name(self):
+        with patch.object(hongguo_deploy, "COMPOSE", Path(__file__)), \
+                patch.object(hongguo_deploy.shutil, "which", return_value="/usr/bin/docker"), \
+                patch.object(hongguo_deploy, "_write_compose"), \
+                patch.object(hongguo_deploy.subprocess, "run",
+                             return_value=hongguo_deploy.subprocess.CompletedProcess([], 0)) as run:
+            with patch.object(hongguo_deploy, "container_status",
+                              return_value={"exists": True, "name": "hongguo-web"}):
+                self.assertFalse(hongguo_deploy.ensure_container_name())
+            with patch.object(hongguo_deploy, "container_status",
+                              return_value={"exists": True, "name": "hongguo-web-hongguo-web-1"}):
+                self.assertTrue(hongguo_deploy.ensure_container_name())
+        self.assertEqual(run.call_count, 1)
