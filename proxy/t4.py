@@ -292,19 +292,19 @@ def episode_menu_title(title: str, key: str) -> str:
 
 def playlist_entries(episodes: list[dict], flag: str):
     """Yield unique coordinates; retain distinct versions without aligning them."""
-    rows = [(episode_key(e["title"], e.get("play_from") or flag, e.get("url", "")), e)
+    rows = [(episode_key(e.get("title") or e.get("name") or "", e.get("play_from") or flag, e.get("url", "")), e)
             for e in episodes]
     rows = _split_same_day(rows)
     counts, labels = {}, {}
     for key, ep in rows:
         counts[key] = counts.get(key, 0) + 1
-        label = re.sub(r"\s+", "", ep["title"]).casefold()
+        label = re.sub(r"\s+", "", (ep.get("title") or ep.get("name") or "")).casefold()
         labels[label] = labels.get(label, 0) + 1
     for key, ep in rows:
         if not key:
             continue
         if counts[key] > 1:
-            label = re.sub(r"\s+", "", ep["title"]).casefold()
+            label = re.sub(r"\s+", "", (ep.get("title") or ep.get("name") or "")).casefold()
             if labels[label] > 1:
                 continue
             # Two encodes of E01 are selectable, not two interchangeable E01 lines.

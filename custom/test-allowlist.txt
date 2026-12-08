@@ -24,3 +24,5 @@ test_racing_off_keeps_user_selected_line_in_master (test_line_consistency.Preset
 test_fine_drill_with_library_ancestor_returns_resources (test_audit_bg_tasks.BrowseParentPriorityTests.test_fine_drill_with_library_ancestor_returns_resources) | custom 海量片库列表保留原生影片卡（_vod_directory_card 不转线路文件夹），断言的线路文件夹形态不适用；下钻判定本身已生效 | 恢复线路文件夹卡时 | 2026-12-05
 test_write_no_longer_requires_admin_login (test_audit_batch_lead.AdminGetGateTests.test_write_no_longer_requires_admin_login) | custom 保留管理台写操作鉴权（管理员或局域网免登录 + 专用头），不采用上游 1.4.2 的完全放开 | 用户决定放开写鉴权时 | 2026-12-05
 test_non_fixed_direct_hls_redirect_keeps_auto (test_line_consistency.DirectFixedLineTests.test_non_fixed_direct_hls_redirect_keeps_auto) | custom 播放前按「已启用资源站」过滤线路（_enabled_target），用例夹具的线路来源未在配置中启用，返回 502 属预期 | 用例补充已启用源夹具时 | 2026-12-06
+test_config_clamps_offset (test_danmaku_ass.AssOffsetConfigTests.test_config_clamps_offset) | custom 保留管理台写操作鉴权（管理员或局域网免登录+专用头），上游用例未带鉴权返回 403 属预期 | 用户决定放开写鉴权时 | 2026-12-08
+test_for_title_result_is_marked_enabled_for_player (test_danmaku_ui.DanmakuCommentsContractTests.test_for_title_result_is_marked_enabled_for_player) | 同上：写操作鉴权 403 | 用户决定放开写鉴权时 | 2026-12-08
