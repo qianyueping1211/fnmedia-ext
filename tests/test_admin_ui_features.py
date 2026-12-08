@@ -163,15 +163,15 @@ class AdminUiFeatureTests(unittest.TestCase):
         self.assertIn("function xyWallState(", html)
         self.assertIn("免登录镜像密码可留空", html)
 
-    def test_donation_card_is_first_in_about_page(self):
+    def test_about_page_order_without_donation_card(self):
+        # custom: 「支持项目」打赏卡已移除，其余顺序保持上游。
         html = admin_ui.ADMIN_HTML
         about = html[html.index('id="page-about"'):html.index('id="moreNav"')]
-        self.assertEqual(about.count('id="donateCard"'), 1)
-        donate = about.index('id="donateCard"')
+        self.assertNotIn('id="donateCard"', about)
+        self.assertNotIn('支持项目', about)
         project = about.index('fnmedia-ext · 飞牛影视在线扩展')
         update = about.index('id="updCard"')
         disclaimer = about.index('免责声明与版权声明')
-        self.assertLess(donate, project)
         self.assertLess(project, update)
         self.assertLess(update, disclaimer)
         # 影视元数据属于内容展示，已从「关于」移到「媒体库」。
