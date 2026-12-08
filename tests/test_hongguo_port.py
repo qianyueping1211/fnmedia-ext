@@ -128,3 +128,40 @@ class HongguoContainerNameTests(unittest.TestCase):
                               return_value={"exists": True, "name": "hongguo-web-hongguo-web-1"}):
                 self.assertTrue(hongguo_deploy.ensure_container_name())
         self.assertEqual(run.call_count, 1)
+
+
+class HongguoImageTests(unittest.TestCase):
+    def test_default_image_is_docker_hub(self):
+        self.assertTrue(hongguo_deploy.IMAGE.startswith("kid941005/hongguo-web"))
+        self.assertIn("image: kid941005/hongguo-web", hongguo_deploy._compose_text())
+
+    def test_registry_detection(self):
+        self.assertEqual(hongguo_deploy._registry_of("kid941005/hongguo-web:latest"), "docker.io")
+        self.assertEqual(hongguo_deploy._registry_of("ghcr.io/kid941005/hongguo-web"), "ghcr.io")
+        self.assertEqual(hongguo_deploy._image_candidates("kid941005/hongguo-web:latest"),
+                         ["kid941005/hongguo-web:latest"])
+
+    def test_docker_hub_not_skipped_by_probe(self):
+        import io
+        with patch.object(hongguo_deploy, "_registry_reachable", return_value=False), \
+                patch.object(hongguo_deploy.subprocess, "run",
+                             return_value=hongguo_deploy.subprocess.CompletedProcess([], 0)):
+            self.assertEqual(hongguo_deploy._pull_image(io.StringIO(), "kid941005/hongguo-web:latest"),
+                             "kid941005/hongguo-web:latest")
+
+    def test_legacy_compose_migrates_image(self):
+        import tempfile
+        d = Path(tempfile.mkdtemp())
+        comp = d / "compose.yaml"
+        comp.write_text("services:\n  hongguo-web:\n    container_name: hongguo-web\n"
+                        "    image: ghcr.io/kid941005/hongguo-web:latest\n", encoding="utf-8")
+        with patch.object(hongguo_deploy, "COMPOSE", comp), patch.object(hongguo_deploy, "HOME", d), \
+                patch.object(hongguo_deploy, "LOG", d / "log"), \
+                patch.object(hongguo_deploy.shutil, "which", return_value="/usr/bin/docker"), \
+                patch.object(hongguo_deploy, "container_status",
+                             return_value={"exists": True, "name": "hongguo-web"}), \
+                patch.object(hongguo_deploy, "_pull_image", return_value="kid941005/hongguo-web:latest"), \
+                patch.object(hongguo_deploy.subprocess, "run",
+                             return_value=hongguo_deploy.subprocess.CompletedProcess([], 0)):
+            self.assertTrue(hongguo_deploy.ensure_container_name())
+        self.assertIn("image: kid941005/hongguo-web:latest", comp.read_text(encoding="utf-8"))

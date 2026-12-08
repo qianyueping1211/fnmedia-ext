@@ -25,7 +25,11 @@ CONTAINER_BASE = os.environ.get("HONGGUO_BASE", f"http://127.0.0.1:{HOST_PORT}")
 HONGGUO_SOURCE_NAME = "红果短剧"
 # 旧显示名：早期登记/线路前缀用过它，仍需映射回同一个源（别名、改名迁移）。
 LEGACY_SOURCE_NAMES = ("红果短剧(Web容器)",)
-IMAGE = os.environ.get("HONGGUO_IMAGE", "ghcr.io/kid941005/hongguo-web:latest")
+# custom: 默认镜像改用 Docker Hub（走 NAS 上 Docker 自身配置的加速源）
+IMAGE = os.environ.get("HONGGUO_IMAGE", "kid941005/hongguo-web:latest")
+# 早期默认镜像；已部署的 compose 若仍用它，启动时自动切到 IMAGE
+LEGACY_IMAGES = ("ghcr.io/kid941005/hongguo-web:latest",
+                 "ghcr.io/kid941005/hongguo-web")
 # ghcr.io 在部分网络（尤其中国大陆）不可达或极慢，导致一键部署卡在拉镜像。
 # 依次尝试候选镜像源：先可达性快探测跳过被墙 registry，再逐个 docker pull，
 # 成功后 docker tag 回 compose 使用的规范镜像名。可用 HONGGUO_IMAGE_MIRRORS
@@ -62,15 +66,52 @@ def _run(args: list[str], *, timeout: int = 30) -> subprocess.CompletedProcess:
 CONTAINER_NAME = "hongguo-web"
 
 
+def _compose_uses_legacy_image() -> bool:
+    try:
+        txt = COMPOSE.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    return any(f"image: {old}\n" in txt for old in LEGACY_IMAGES)
+
+
 def ensure_container_name() -> bool:
-    """custom: 已部署且容器名仍是 compose 默认名时，重写 compose 并 up -d 重建为
-    固定名 hongguo-web（数据卷保留）。返回是否执行了重建。"""
+    """custom: 已部署的红果容器自动对齐当前约定（数据卷保留）：
+    - 容器名仍是 compose 默认名 → 改为固定名 hongguo-web；
+    - compose 仍用早期默认镜像（ghcr.io）→ 先拉新默认镜像，成功后切换。
+    返回是否执行了重建。"""
     if not COMPOSE.is_file() or not shutil.which("docker"):
         return False
     st = container_status()
-    if not st.get("exists") or st.get("name") == CONTAINER_NAME:
+    if not st.get("exists"):
         return False
-    _write_compose()
+    need_name = st.get("name") != CONTAINER_NAME
+    need_image = _compose_uses_legacy_image()
+    if not (need_name or need_image):
+        return False
+    if need_image:
+        HOME.mkdir(parents=True, exist_ok=True)
+        with open(LOG, "a", encoding="utf-8") as log:
+            log.write(f"[迁移] 切换红果镜像为 {IMAGE}\n")
+            try:
+                _ok = bool(_pull_image(log, IMAGE))
+            except Exception as exc:  # noqa: BLE001
+                log.write(f"[迁移] {exc}\n")
+                _ok = False
+            if not _ok:
+                log.write("[迁移] 新镜像拉取失败，保留原镜像\n")
+                if not need_name:
+                    return False
+                need_image = False
+    if need_image:
+        _write_compose()
+    else:
+        # 只改名：沿用现有镜像
+        try:
+            old = next((o for o in LEGACY_IMAGES
+                        if f"image: {o}\n" in COMPOSE.read_text(encoding="utf-8")), None)
+        except OSError:
+            old = None
+        _write_compose(old) if old else _write_compose()
     r = subprocess.run(["docker", "compose", "-f", str(COMPOSE), "up", "-d",
                         "--remove-orphans"], cwd=HOME, capture_output=True,
                        text=True, timeout=300, check=False)
@@ -104,10 +145,19 @@ def _write_compose(image: str | None = None) -> None:
     tmp.replace(COMPOSE)
 
 
+def _registry_of(ref: str) -> str:
+    """镜像引用的 registry：首段含 . 或 : 或为 localhost 才是 registry，
+    否则（如 kid941005/hongguo-web）是 Docker Hub。"""
+    first = ref.split("/", 1)[0] if "/" in ref else ""
+    if first and ("." in first or ":" in first or first == "localhost"):
+        return first
+    return "docker.io"
+
+
 def _image_candidates(image: str) -> list[str]:
     """规范镜像 + 镜像源候选（仅对 ghcr.io 追加镜像回退；自定义镜像按原样）。"""
     cands = [image]
-    registry = image.split("/", 1)[0] if "/" in image else ""
+    registry = _registry_of(image)
     if registry == "ghcr.io":
         repo = image.split("/", 1)[1]
         mirrors = os.environ.get("HONGGUO_IMAGE_MIRRORS", DEFAULT_IMAGE_MIRRORS)
@@ -135,8 +185,10 @@ def _pull_image(log, image: str) -> str:
     """按候选顺序拉取镜像；成功者 tag 回 image 供 compose 使用。返回实际源。"""
     last = ""
     for ref in _image_candidates(image):
-        registry = ref.split("/", 1)[0] if "/" in ref else "docker.io"
-        if not _registry_reachable(registry):
+        registry = _registry_of(ref)
+        # Docker Hub 交给 docker 守护进程自己的加速源（registry-mirrors）拉取，
+        # 本机直连探测在国内常失败，不能据此跳过。
+        if registry != "docker.io" and not _registry_reachable(registry):
             log.write(f"[镜像] {registry} 不可达，跳过 {ref}\n")
             log.flush()
             continue

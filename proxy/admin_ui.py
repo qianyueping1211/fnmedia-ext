@@ -2153,9 +2153,9 @@ html.ui-smooth{scroll-behavior:auto}
       </div>
       <div class="card">
         <div class="card-title">部署参数</div>
-        <label class="field"><span>镜像地址（留空 = 默认 ghcr.io/kid941005/hongguo-web:latest）</span>
-          <input type="text" id="hgImage" placeholder="ghcr.io/kid941005/hongguo-web:latest"/></label>
-        <div class="hint">ghcr.io 不可达时会自动尝试镜像加速；自定义镜像按给定地址拉取。首次部署需下载镜像，耗时取决于网络。</div>
+        <label class="field"><span>镜像地址（留空 = 默认 kid941005/hongguo-web:latest）</span>
+          <input type="text" id="hgImage" placeholder="kid941005/hongguo-web:latest"/></label>
+        <div class="hint">默认从 Docker Hub 拉取（使用 NAS 上 Docker 配置的加速源）；自定义镜像按给定地址拉取。首次部署需下载镜像，耗时取决于网络。</div>
       </div>
       <div class="card">
         <div class="card-title">诊断结果</div>
