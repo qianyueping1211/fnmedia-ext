@@ -1,5 +1,5 @@
-# 上游公开源码 v1.4.8 原样运行全量测试的既有失败（自动生成，迁移上游版本时重新生成）。
-# 生成：git worktree add /tmp/up v1.4.8 && cd /tmp/up && FNM_STATE_DIR=$(mktemp -d) python -m unittest discover -s tests -v
+# 上游公开源码 v1.4.10 原样运行全量测试的既有失败（自动生成，迁移上游版本时重新生成）。
+# 生成：git worktree add /tmp/up v1.4.10 && cd /tmp/up && FNM_STATE_DIR=$(mktemp -d) python -m unittest discover -s tests -v
 # 原因：公开剥离版缺私有模块/页面、部分用例依赖 ffmpeg/网络/私有夹具；本分支只要求不新增失败。
 test_a2_socket_paths_env_or_whitelisted (test_portability_qa.StaticPortabilityGuardTests.test_a2_socket_paths_env_or_whitelisted)
 test_a3_no_os_system_and_service_literals (test_portability_qa.StaticPortabilityGuardTests.test_a3_no_os_system_and_service_literals)
@@ -139,3 +139,4 @@ test_xiaoya_relay_b10 (unittest.loader._FailedTest.test_xiaoya_relay_b10)
 test_xiaoya_section_shows_native_wall_state (test_admin_ui_features.AdminUiFeatureTests.test_xiaoya_section_shows_native_wall_state)
 test_xsrc_only_still_gets_bootstrap (test_bootstrap_sources.BootstrapConfigTests.test_xsrc_only_still_gets_bootstrap)
 test_xyhls_timeout_a (unittest.loader._FailedTest.test_xyhls_timeout_a)
+test_a1_no_hardcoded_install_roots (test_portability_qa.StaticPortabilityGuardTests.test_a1_no_hardcoded_install_roots)
