@@ -527,6 +527,24 @@ async def _fetch_category_page(client: httpx.AsyncClient, source: dict,
 
 
 
+# custom: 大类列表口径。latest = 全站最新按子分类过滤（含全部子分类）；
+# 旧快照没有此标记时大类列表作废重建。
+COARSE_MODE = "latest"
+COARSE_LATEST_PAGES = 3
+
+
+def _coarse_latest_on() -> bool:
+    try:
+        from config import config as _cfg
+        return bool(_cfg.get().get("catalog_coarse_latest", True))
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def _coarse_agg_keys(cat_obj) -> set:
+    return {cat_obj._scope_key(AGG_SCOPE, c) for c in CATS}
+
+
 def _dup_key(b: dict) -> str:
     """custom：跨源同名去重键（规范化片名 + 年份）。海量聚合每页取自最快的源，
     不同页常来自不同源，同一部片会以不同 guid 重复出现（如「已完结」「完结」两张卡）。"""
@@ -669,6 +687,7 @@ class Catalog:
             pages = raw.get("pages") or {}
             if not isinstance(pages, dict) or not updated:
                 return
+            _stale_coarse = raw.get("coarse_mode") != COARSE_MODE
             age = max(0.0, time.time() - updated)
             ttl = max(float(PAGE_TTL), float(PAGES_SNAP_TTL) - age)
             with self._lock:
@@ -684,6 +703,8 @@ class Catalog:
                             scope, cat = sk[:-len(_c) - 1], _c
                             break
                     if not scope or not cat:
+                        continue
+                    if _stale_coarse and scope == AGG_SCOPE and cat in CATS:
                         continue
                     briefs = [dict(b) for b in rows
                               if isinstance(b, dict) and b.get("guid")]
@@ -725,7 +746,8 @@ class Catalog:
         try:
             _state_file(PAGES_STATE).parent.mkdir(parents=True, exist_ok=True)
             tmp = _state_file(PAGES_STATE).with_suffix(".tmp")
-            tmp.write_text(json.dumps({"updated": time.time(), "pages": pages},
+            tmp.write_text(json.dumps({"updated": time.time(), "pages": pages,
+                                       "coarse_mode": COARSE_MODE},
                                       ensure_ascii=False, separators=(",", ":")),
                            encoding="utf-8")
             tmp.replace(_state_file(PAGES_STATE))
@@ -1278,6 +1300,36 @@ class Catalog:
                 return
             self._classes[sid] = norm
             self._classes_sa[sid] = sa
+
+    async def _fetch_latest_for_cat(self, client, source: dict, cat: str, page: int,
+                                    timeout: float, fill: bool = True) -> list | None:
+        """custom: 大类第 page 页 = 全站最新列表第 (page-1)*K+1..page*K 页里属于该
+        大类任一子分类的条目。返回 None 表示该源不支持（无分类表/条目无 type_id），
+        调用方回退到原「单叶子」取页。"""
+        with self._lock:
+            ids = {str(cl.get("type_id")) for cl in (self._classes.get(source["id"]) or [])
+                   if cl.get("cat") == cat}
+        if not ids:
+            return None
+        base = _cms_root(source["api"])
+        raw_pages = [(page - 1) * COARSE_LATEST_PAGES + i + 1
+                     for i in range(COARSE_LATEST_PAGES)]
+        res = await asyncio.gather(*[providers.cms_list(client, base, {"pg": rp},
+                                                        timeout=timeout)
+                                     for rp in raw_pages], return_exceptions=True)
+        vods_all = []
+        for j in res:
+            if isinstance(j, dict):
+                vods_all += [v for v in (j.get("list") or []) if isinstance(v, dict)]
+        if not vods_all or not any(v.get("type_id") not in (None, "") for v in vods_all):
+            return None
+        vods = [v for v in vods_all if str(v.get("type_id")) in ids]
+        if fill and vods and not any(str(v.get("vod_play_url") or "").strip() for v in vods):
+            try:
+                await providers.fill_play_details(client, base, vods, timeout=timeout)
+            except Exception:
+                pass
+        return vods
 
     def _source_by_id(self, sid: str) -> dict | None:
         try:
@@ -2059,7 +2111,8 @@ class Catalog:
             fd, tmp = _tf.mkstemp(dir=_os.path.dirname(path), suffix=".tmp")
             try:
                 with _os.fdopen(fd, "w", encoding="utf-8") as f:
-                    _json.dump({"dense": snap, "scanned": cur}, f,
+                    _json.dump({"dense": snap, "scanned": cur,
+                                "coarse_mode": COARSE_MODE}, f,
                                ensure_ascii=False)
                     f.flush()
                     _os.fsync(f.fileno())
@@ -2095,9 +2148,12 @@ class Catalog:
                 data = _json.load(f)
             dense = data.get("dense") or {}
             scanned = data.get("scanned") or {}
+            _stale_coarse = data.get("coarse_mode") != COARSE_MODE
             for k, v in dense.items():
                 if not isinstance(v, list) or not v:
                     continue
+                if _stale_coarse and k in _coarse_agg_keys(self):
+                    continue   # custom: 旧「单叶子」口径的大类列表作废，按新口径重建
                 _seen_k: set = set()
                 _uniq = []
                 for _b in v:   # custom: 旧快照里的跨源同名重复一并去掉
@@ -2391,6 +2447,16 @@ class Catalog:
             source = self._source_by_id(route["source_id"])
             if not source:
                 return None
+            if scope == AGG_SCOPE and cat in CATS and _coarse_latest_on():
+                # custom: 大类（海量电影/剧集/综艺/动漫）不再只取该源的一个子分类，
+                # 而是取「全站最新更新」再按本大类的全部子分类过滤，所有子类都能进列表。
+                try:
+                    got = await self._fetch_latest_for_cat(client, source, cat, page,
+                                                           timeout, fill)
+                except Exception:
+                    got = None
+                if got:
+                    return source, route, got
             try:
                 vods, pc = await _fetch_category_page(
                     client, source, route["type_id"], page, timeout=timeout,
