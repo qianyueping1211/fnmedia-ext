@@ -263,6 +263,13 @@ class History:
                 rec["snapshot"] = prev["snapshot"]
             if isinstance(snapshot, dict) and snapshot.get("guid"):
                 rec["snapshot"] = snapshot
+            rec["position_ts"] = max(0, ts)
+            for key in ("online_guid","title","year",
+                        "season_number","episode_number"):
+                if key in body and body[key] is not None:
+                    rec[key]=body[key]
+                elif key in prev:
+                    rec[key]=prev[key]
             # 显式重置（重新播放/从头播放）：无条件采用客户端上报值
             if body.get("reset") and ts >= 0:
                 rec["ts"] = ts
@@ -429,6 +436,20 @@ class History:
         ts = int(r.get("ts", 0) or 0)
         dur = int(r.get("duration", 0) or 0)
         return bool(dur) and ts >= dur * 0.95
+
+    def find_any(self, item_guid: str) -> dict | None:
+        """custom: 按 item_guid 找观看记录（当前账户优先，其次其他分区），只读。
+        供单集剧照图片在片源索引缺失时用快照兜底（图片请求不一定带账户身份）。"""
+        if not item_guid:
+            return None
+        with _LOCK:
+            u = current_user()
+            order = [u] + [k for k in self._users if k != u]
+            for k in order:
+                rec = self._users.get(k, {}).get(item_guid)
+                if rec:
+                    return dict(rec)
+        return None
 
     def has_show(self, online_guid: str, user: str | None = None) -> bool:
         """该影片/剧集 guid 名下是否有历史记录（按快照 guid 匹配）。

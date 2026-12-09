@@ -66,11 +66,87 @@ _FOLDER_EMPTY_MAX = 2048
 _log = logging.getLogger(__name__)
 
 
+_VARIETY_RE = re.compile(r"综艺|真人秀|脱口秀|晚会|选秀")
+_VARIETY_CFG: tuple[float, bool, tuple] = (0.0, True, ())
+
+
+def _variety_cfg() -> tuple[bool, tuple]:
+    """（开关, 非正片关键词）；2 秒内复用，避免选集热路径反复读配置。"""
+    global _VARIETY_CFG
+    now = time.monotonic()
+    if now - _VARIETY_CFG[0] < 2.0 and _VARIETY_CFG[2]:
+        return _VARIETY_CFG[1], _VARIETY_CFG[2]
+    try:
+        from config import config as _c, VARIETY_EXTRA_KEYWORDS as _d
+        c = _c.get()
+        on = bool(c.get("variety_main_only", True))
+        kws = tuple(k for k in (c.get("variety_extra_keywords") or _d) if k)
+    except Exception:  # noqa: BLE001
+        on, kws = True, ("花絮", "预告")
+    _VARIETY_CFG = (now, on, kws or ("花絮",))
+    return on, _VARIETY_CFG[2]
+
+
+def _merge_partless_dates(rows: dict) -> None:
+    """custom: 「第20260829期」（没写上/下）与「20260829上」是同一期：某天只有一种上/中/下
+    时，把没写上下的那天并进去（已有该线路的不覆盖）。同日多种上下并存时不猜。"""
+    import re as _re
+    by_day: dict[str, set] = {}
+    for key in rows:
+        m = _re.fullmatch(r"((?:season:\d+:)?date:\d{8}):(\d)", key)
+        if m:
+            by_day.setdefault(m.group(1), set()).add(m.group(2))
+    for day, parts in by_day.items():
+        named = parts - {"0"}
+        if "0" not in parts or len(named) != 1:
+            continue
+        src, dst = f"{day}:0", f"{day}:{next(iter(named))}"
+        for ln, ep in rows.pop(src).items():
+            rows[dst].setdefault(ln, ep)
+
+
+def is_variety(brief: dict) -> bool:
+    chart = brief.get("chart") if isinstance(brief.get("chart"), dict) else {}
+    if chart.get("cat") == "variety":
+        return True
+    return bool(_VARIETY_RE.search(str(brief.get("type_name") or "")))
+
+
+def variety_main_episodes(brief: dict, eps: list[dict]) -> list[dict]:
+    """custom: 综艺只保留正片。仅作用于综艺；整条线路被滤空时保留原样（宁可多不可无）。"""
+    if not eps or not is_variety(brief):
+        return eps
+    on, kws = _variety_cfg()
+    if not on:
+        return eps
+    name = str(brief.get("title") or "")
+    kws = tuple(k for k in kws if k not in name)  # 节目名本身含该词（如“纯享版”）时不按它过滤
+
+    def junk(e):
+        t = str(e.get("title") or "")
+        return any(k in t for k in kws)
+
+    kept = [e for e in eps if not junk(e)]
+    if kept:
+        return kept
+    # 整条线路都是非正片：别的线路有正片就丢弃这条；整部都没有正片才原样保留
+    for other in (brief.get("lines") or {}).values():
+        if any(not junk(e) for e in (other or [])
+               if e.get("direct") or e.get("resolve") or e.get("t4")):
+            return []
+    return eps
+
+
+def invalidate_variety_cfg() -> None:
+    global _VARIETY_CFG
+    _VARIETY_CFG = (0.0, True, ())
+
+
 def _cache_cfg() -> tuple[int, int, float]:
     """读取 titles.json 缓存裁剪/落盘策略（条数上限、字节上限、防抖秒）。
     config 在函数内导入，避免与 config->providers 形成模块加载环。"""
     try:
-        import config
+        from config import config   # custom: 模块里导出的是实例 config.config
         c = config.get()
         max_n = int(c.get("titles_cache_max_entries", _MAX_TITLES))
         max_mb = float(c.get("titles_cache_max_mb", 4))
@@ -132,6 +208,7 @@ def is_online_guid(guid: str) -> bool:
 class Store:
     def __init__(self, state_path: str | Path | None = None):
         self._lock = threading.RLock()
+        self._persist_lock = threading.Lock()
         self._titles: dict[str, dict] = {}
         self._orig: dict[str, str] = {}
         self._play: dict[str, dict] = {}
@@ -180,8 +257,9 @@ class Store:
                     if not self._dirty:
                         continue
                     since = time.time() - self._dirty_at
+                    waited = time.time() - (getattr(self, "_dirty_first", 0.0) or self._dirty_at)
                     _, _, debounce = _cache_cfg()
-                if since < debounce:
+                if since < debounce and waited < max(30.0, debounce):
                     continue
                 self._flush_now()
             except Exception:
@@ -191,8 +269,11 @@ class Store:
         """标记脏并请求后台合并写；搜索热路径不做任何磁盘 IO。"""
         now = time.time()
         with self._lock:
-            if not self._dirty:
-                self._dirty_at = now
+            # custom: 调用方常先置 _dirty=True 再调用，旧写法据此跳过计时 → 防抖失效、
+            # 每次写入 0.25s 后就全量落盘。改为每次顺延，并以首次变脏起最多 30 秒兜底。
+            if not self._dirty or not getattr(self, "_dirty_first", 0.0):
+                self._dirty_first = now
+            self._dirty_at = now
             self._dirty = True
         self._ensure_writer()
 
@@ -208,8 +289,21 @@ class Store:
 
     def _direct_eps(self, brief: dict, line: str) -> list[dict]:
         # 可直接播放，或可按需解析的播放页（/share/<id>）
-        return [e for e in brief.get("lines", {}).get(line, [])
-                if e.get("direct") or e.get("resolve") or e.get("t4")]
+        eps = [e for e in brief.get("lines", {}).get(line, [])
+               if e.get("direct") or e.get("resolve") or e.get("t4")]
+        return variety_main_episodes(brief, eps)
+
+    def _regular_rows(self, brief):
+        rows = {}
+        singles = all(len(self._direct_eps(brief, ln)) <= 1 for ln in brief.get("lines", {}))
+        for ln in brief.get("lines", {}):
+            for key, ep in t4.playlist_entries(self._direct_eps(brief, ln), ln):
+                if singles and key.startswith("label:"):
+                    key = "label:feature"
+                rows.setdefault(key, {})[ln] = ep
+        _merge_partless_dates(rows)
+        return [per for key, per in sorted(rows.items(), key=lambda item: (
+            t4.episode_season(item[0]), t4.episode_number(item[0]), item[0]))]
 
     def _t4_rows(self, brief: dict) -> list[dict]:
         rows = {}
@@ -230,7 +324,7 @@ class Store:
 
     def episode_guid_at(self, og: str, index: int) -> str:
         brief = self.get_title_by_guid(og) or {}
-        if brief.get("locator", {}).get("kind") == "t4":
+        if t4.coordinate_mode(brief):
             guids = self._t4_episode_guids.get(og, [])
             if not 0 <= index < len(guids):
                 return ""
@@ -261,7 +355,7 @@ class Store:
                 "season_guid": season_guid(g, season), "title": brief["title"],
                 "default_line": default, "lines": list(per), "_per": {
                     ln: dict(e, ep_title=e["title"]) for ln, e in per.items()},
-                "ep_title": row["title"], "line": default, "t4": True,
+                "ep_title": row["title"], "line": default, "t4": brief.get("locator", {}).get("kind") == "t4",
                 "episode_key": row["key"],
             }
             for line in [""] + list(per):
@@ -293,7 +387,7 @@ class Store:
             # 标题（电影=整段；剧集默认线路第一集）
             media_index[media_guid(g)] = "t:" + json.dumps({"og": g, "line": ""})
             media_index[video_guid(g)] = "t:" + json.dumps({"og": g, "line": ""})
-            if brief.get("locator", {}).get("kind") == "t4":
+            if t4.coordinate_mode(brief):
                 self._index_t4(g, brief, ep_index, media_index, t4_guids)
                 continue
             default = self.best_line(g)
@@ -301,14 +395,15 @@ class Store:
                 continue
             line_names = list(brief.get("lines", {}).keys())
             # 以默认线路的集数为基准建立集身份，聚合各线路
-            base = self._direct_eps(brief, default)
-            for i, base_e in enumerate(base):
+            base = self._regular_rows(brief)
+            for i, row in enumerate(base):
+                default = next(iter(row))
+                base_e = row[default]
                 eg = episode_guid(g, "", i)
                 per_line = {}
                 for ln in line_names:
-                    eps = self._direct_eps(brief, ln)
-                    if i < len(eps):
-                        e = eps[i]
+                    if ln in row:
+                        e = row[ln]
                         per_line[ln] = {"url": e["url"],
                                         "headers": e.get("headers", {}),
                                         "ep_title": e.get("title", ""),
@@ -358,6 +453,46 @@ class Store:
             return False
         self._ensure_index()
         return mg in self._media_index
+
+    def refresh_title_index(self, guid):
+        """Reindex one title without reparsing every stored playlist."""
+        with self._lock:
+            brief = self._titles.get(guid)
+            if brief is None: return
+            old = {eg: ep for eg, ep in self._ep_index.items() if ep['online_guid'] == guid}
+            for eg, ep in old.items():
+                self._ep_index.pop(eg, None)
+                for line in [''] + list(ep.get('_per', {})):
+                    self._media_index.pop(ep_media_guid(eg, line), None)
+                    self._media_index.pop(ep_video_guid(eg, line), None)
+            self._season_index = {sg: v for sg, v in self._season_index.items() if v['online_guid'] != guid}
+            self._t4_episode_guids.pop(guid, None)
+            self._t4_seasons.pop(guid, None)
+            scratch = Store.__new__(Store)
+            scratch._lock = threading.RLock()
+            scratch._titles = {guid: brief}
+            scratch._rebuild_index()
+            for name in ('_ep_index', '_media_index', '_season_index', '_t4_episode_guids', '_t4_seasons'):
+                getattr(self, name).update(getattr(scratch, name))
+            self._dirty = True
+
+    def media_guid_line(self, mg: str) -> Optional[str]:
+        """custom: media/video guid 中编码的线路名；基础（默认线）guid 返回 ''，未知 None。"""
+        self._ensure_index()
+        ref = self._media_index.get(mg or "")
+        if not ref:
+            return None
+        try:
+            meta = json.loads(ref[2:])
+        except Exception:
+            return None
+        eg = meta.get("ep")
+        # 基础 guid（不带线路）在索引里登记为默认线路，这里按 guid 本身区分。
+        if eg and mg in (ep_media_guid(eg, ""), ep_video_guid(eg, "")):
+            return ""
+        if not eg and meta.get("og") and mg in (media_guid(meta["og"]), video_guid(meta["og"])):
+            return ""
+        return str(meta.get("line") or "")
 
     def resolve_media_guid(self, mg: str) -> Optional[dict]:
         """media/video guid -> 可播放目标（含 url/line/index）。"""
@@ -437,7 +572,7 @@ class Store:
         one = ep["_per"][ln]
         return {
             "ep_guid": ep_g, "online_guid": ep["online_guid"], "line": ln,
-            "index": ep["index"], "url": one["url"], "headers": one["headers"],
+            "index": ep["index"], "url": one["url"], "headers": one.get("headers", {}),
             "ep_title": one["ep_title"] or ep["ep_title"], "title": ep["title"],
             "resolve": one.get("resolve", False),
             "redirect": one.get("redirect", False),
@@ -446,7 +581,7 @@ class Store:
             "t4": bool(one.get("t4")),
             "episode_key": one.get("episode_key", ""),
             "total": self.episode_count(ep["online_guid"]) if ep.get("t4") else
-            len(self._direct_eps(self._titles[ep["online_guid"]], ln)),
+            len(self._regular_rows(self._titles[ep["online_guid"]])),
             "season_guid": ep["season_guid"], "season": ep.get("season", 1),
             "episode_number": ep.get("episode_number", ep["index"] + 1), "kind": "episode",
         }
@@ -466,16 +601,16 @@ class Store:
         line = self.best_line(og)
         if not line:
             return []
-        if self._titles[og].get("locator", {}).get("kind") == "t4":
+        if t4.coordinate_mode(self._titles[og]):
             guids = list(self._t4_episode_guids.get(og, []))
             regular = [eg for eg in guids if self._ep_index[eg]["season"] > 0]
             return regular if regular_only and regular else guids
-        n = len(self._direct_eps(self._titles[og], line))
+        n = len(self._regular_rows(self._titles[og]))
         return [episode_guid(og, "", i) for i in range(n)]
 
     def seasons(self, og: str) -> list[dict]:
         brief = self.get_title_by_guid(og) or {}
-        if brief.get("locator", {}).get("kind") != "t4":
+        if not t4.coordinate_mode(brief):
             return [{"guid": season_guid(og), "season": 1,
                      "episode_guids": self.tv_episode_guids(og)}]
         rows = [dict(self._season_index[sg], guid=sg)
@@ -490,7 +625,7 @@ class Store:
         with self._lock:
             titles_snap = list(self._titles.items())
         for g, brief in titles_snap:
-            if brief.get("locator", {}).get("kind") != "t4" and season_guid(g) == sg:
+            if not t4.coordinate_mode(brief) and season_guid(g) == sg:
                 return {"online_guid": g, "season": 1,
                         "episode_guids": self.tv_episode_guids(g)}
         return None
@@ -507,40 +642,24 @@ class Store:
         brief = self._titles.get(og)
         if not brief:
             return []
-        if brief.get("locator", {}).get("kind") == "t4":
+        if t4.coordinate_mode(brief):
             eg = target.get("ep_guid") or self.episode_guid_at(
                 og, int(target.get("index") or 0))
             return [dict(self._ep_resolve(eg, line), m3u8=False)
                     for line in self.episode_lines(eg)]
         idx = int(target.get("index", 0) or 0)
-        default = self.best_line(og)
-        out, seen_url = [], set()
-        ordered = ([default] if default else []) + \
-                  [ln for ln in brief.get("lines", {}) if ln != default]
-        for ln in ordered:
-            # 旧 xiaoya provider 的目录 vod_id 只是占位，唯一真实入口是
-            # builtin-xiaoya 虚拟手动线；历史快照也不得进入菜单/竞速。
-            # builtin-pansou / builtin-xiaoya 是手切线：不进线路枚举（手动线由
-            # app.py 单独追加到菜单），避免被当成普通线参与竞速或作默认。
+        out = []
+        for ln in brief.get("lines", {}):
+            # 上游：旧 xiaoya 目录占位线不得进入菜单/竞速；builtin-pansou / builtin-xiaoya
+            # 是手切线（app.py 单独追加到菜单），不进线路枚举。
             if str(ln).startswith("xiaoya::") or str(ln).startswith("builtin-pansou::") \
                     or str(ln).startswith("builtin-xiaoya::"):
                 continue
-            eps = self._direct_eps(brief, ln)
-            if idx >= len(eps):
-                continue
-            url = eps[idx]["url"]
-            if url in seen_url:
-                continue
-            seen_url.add(url)
-            out.append({"line": ln, "url": url,
-                        "m3u8": is_hls_url(url),
-                        "redirect": bool(eps[idx].get("redirect")),
-                        "resolve": bool(eps[idx].get("resolve")),
-                        "xsrc": bool(eps[idx].get("xsrc") or eps[idx].get("dduo")),
-                        "play_from": eps[idx].get("play_from", ""),
-                        "online_guid": og, "index": idx,
-                        "headers": eps[idx].get("headers", {})})
+            resolved = self.resolve_episode(og, ln, idx)
+            if resolved:
+                out.append(resolved)
         return out
+
 
     def title_lines(self, og: str) -> list[str]:
         """该标题有直链的线路名（按直链集数降序）。"""
@@ -617,7 +736,14 @@ class Store:
                 o_items = [(k, v) for k, v in o_items if k in keep]
         return dict(g_items), dict(o_items)
 
-    def _flush_now(self) -> bool:
+    def _flush_now(self, force: bool = False) -> bool:
+        with self._persist_lock:
+            if force:
+                with self._lock:
+                    self._dirty = True
+            return self._flush_snapshot()
+
+    def _flush_snapshot(self) -> bool:
         """实际落盘：锁内取裁剪快照，锁外序列化+原子替换（写盘不阻塞搜索/读）。"""
         # 串行化“快照→临时文件→replace”，避免后台flush与close竞争同一.tmp。
         # 与标题读写锁分离，序列化和磁盘IO仍不阻塞搜索/读。
@@ -630,6 +756,7 @@ class Store:
                         return False
                     # 先关闭本批次：快照之后的新写入必须重新标脏，不能被写完后盲清掉。
                     self._dirty = False
+                    self._dirty_first = 0.0
                     titles, orig = self._snapshot_capped()
                 self._state.parent.mkdir(parents=True, exist_ok=True)
                 data = json.dumps({"titles": titles, "orig": orig},
@@ -1228,9 +1355,11 @@ class Store:
         brief = self.get_title_by_guid(guid)
         if not brief:
             return 0
-        if brief.get("locator", {}).get("kind") == "t4" and not line:
+        if t4.coordinate_mode(brief) and not line:
             self._ensure_index()
             return len(self._t4_episode_guids.get(guid, []))
+        if not line:
+            return len(self._regular_rows(brief))
         ln = line if line in brief.get("lines", {}) else self.best_line(guid)
         if not ln:
             return 0
@@ -1278,7 +1407,7 @@ class Store:
         brief = self.get_title_by_guid(guid)
         if not brief:
             return None
-        if brief.get("locator", {}).get("kind") == "t4":
+        if t4.coordinate_mode(brief):
             eg = self.episode_guid_at(guid, int(ep_index or 0))
             return self._ep_resolve(eg, line) if eg else None
         lines = brief.get("lines", {})
@@ -1305,11 +1434,16 @@ class Store:
                         break
         if name is None:
             return None
-        eps = self._playable(lines[name])
-        if not eps:
+        rows = self._regular_rows(brief)
+        ep_index = int(ep_index or 0)
+        if not 0 <= ep_index < len(rows):
             return None
-        ep_index = max(0, min(int(ep_index or 0), len(eps) - 1))
-        ep = eps[ep_index]
+        row = rows[ep_index]
+        if line and line not in row:
+            return None
+        name = line if line in row else next(iter(row))
+        ep = row[name]
+        eps = rows
         return {"url": ep["url"], "headers": ep.get("headers", {}),
                 "line": name, "index": ep_index, "total": len(eps),
                 "resolve": bool(ep.get("resolve")),
@@ -1320,7 +1454,7 @@ class Store:
                 # 补 m3u8 标记：_episode_candidates 复用本结果，缺标记会让 .m3u8 直链
                 # 在探测时被当成非 HLS 走 Range 分支、拿到清单文本误判死线（秒播退化根因）。
                 "m3u8": is_hls_url(ep.get("url", "")),
-                "ep_title": ep["title"], "title": brief.get("title", "")}
+                "ep_title": ep["title"], "episode_key": ep.get("episode_key", ""), "title": brief.get("title", "")}
 
     def first_playable(self, guid: str) -> Optional[dict]:
         brief = self.get_title_by_guid(guid)
@@ -1359,3 +1493,4 @@ class Store:
 
 
 store = Store()
+

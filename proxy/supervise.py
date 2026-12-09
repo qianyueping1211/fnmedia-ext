@@ -100,10 +100,49 @@ def health_ok(staged, timeout=20):
     return False
 
 
+def _alive(path) -> bool:
+    try:
+        peer(path)
+        return True
+    except Exception:
+        return False
+
+
+def recover_stale_takeover() -> bool:
+    """custom: 上次被强杀（SIGKILL/OOM）时 finally 没执行：TARGET 残留我们已死的
+    socket，官方仍在 UPSTREAM。此时把官方换回原名，避免本次启动直接退出、
+    飞牛影视一直 502。只在 TARGET 已无人监听、UPSTREAM 确为存活官方时动作。"""
+    try:
+        if not UPSTREAM.exists():
+            return False
+        ok_up, _pid, _exe = is_official(UPSTREAM)
+        if not ok_up:
+            return False
+        if TARGET.exists() or TARGET.is_symlink():
+            if _alive(TARGET):
+                return False          # 还有进程在听（另一个实例），不动
+            TARGET.unlink()
+        move(UPSTREAM, TARGET)
+        log("检测到上次接管残留，已把官方 socket 换回原名")
+        return True
+    except Exception as e:
+        log(f"残留接管恢复失败: {type(e).__name__}: {e}")
+        return False
+
+
+def _same_inode(path, ino) -> bool:
+    try:
+        return ino is not None and os.stat(path).st_ino == ino
+    except OSError:
+        return False
+
+
 def main():
     STATE.mkdir(parents=True, exist_ok=True)
     # 预检：target 必须官方；upstream 不得存活
     ok, pid, exe = is_official(TARGET)
+    if not ok and recover_stale_takeover():
+        ok, pid, exe = is_official(TARGET)
     if not ok:
         # 已被接管（我们自己）则直接报错退出，不重复接管
         if UPSTREAM.exists():
@@ -172,6 +211,10 @@ def main():
         moved = True
         os.chmod(staged, 0o666)
         move(staged, TARGET)
+        try:
+            our_ino = os.stat(TARGET).st_ino   # custom: 退出时只删自己的 socket
+        except OSError:
+            our_ino = None
         log(f"接管成功：{TARGET} -> 本代理；官方位于 {UPSTREAM}")
 
         # 应用中心桌面网关：<应用根>/fnmedia-ext.sock -> 主代理 TARGET。
@@ -227,12 +270,23 @@ def main():
         if moved:
             # 我们的 socket 现在占着 TARGET，先删掉再换回官方
             time.sleep(0.3)
-            try:
-                if TARGET.exists():
-                    TARGET.unlink()
-            except Exception:
-                pass
-            rollback()
+            ours = _same_inode(TARGET, locals().get("our_ino"))
+            if ours or not TARGET.exists():
+                try:
+                    if ours:
+                        TARGET.unlink()
+                except Exception:
+                    pass
+                rollback()
+            else:
+                # custom: 运行期间官方重启/升级后在原名重建了 socket：绝不删它；
+                # 旧 UPSTREAM 若已无人监听只清理残留文件。
+                log("TARGET 已被官方重建，保留官方 socket，不回滚")
+                try:
+                    if UPSTREAM.exists() and not _alive(UPSTREAM):
+                        UPSTREAM.unlink()
+                except Exception:
+                    pass
     return 0
 
 

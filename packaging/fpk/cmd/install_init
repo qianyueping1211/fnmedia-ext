@@ -8,6 +8,7 @@ SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; . "${SELF_DIR}/_common
 agree_raw="${wizard_agree_terms:-}"
 agree_ok=0
 case "${agree_raw}" in
+  *disagree*|*false*) agree_ok=0 ;;   # custom: 防止 "disagree" 被 *agree* 误放行
   *agree*|*true*|1|yes|on) agree_ok=1 ;;
 esac
 # 去掉空白与括号后的兜底判断
