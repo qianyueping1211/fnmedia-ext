@@ -1,0 +1,28 @@
+# custom 分支全量测试的既有失败白名单（只允许这些失败；出现任何新失败即阻断）。
+# 格式：<测试 id，与 unittest -v 输出一致> | <原因> | <移出条件> | <最近复核日期>
+# 复核要求：每次迁移上游版本时逐项复核并更新日期；超过 90 天未复核，门禁会给出提醒。
+# 共同原因：上游 GitHub 仓库是公开剥离版，私有页面/模块/维护者脚本不在源码中；
+# 这些测试断言的是私有构建内容，修改它们会让每次迁移上游都产生冲突。
+test_cards_live_in_their_functional_sections (test_admin_ui_features.AdminUiFeatureTests.test_cards_live_in_their_functional_sections) (element='jvmPill', page='pan') | 私有网盘页（pan）已剥离 | 上游公开网盘页或改为按能力 skip | 2026-11-28
+test_android_runtime_ui_removed_and_sidebar_scrolls (test_admin_ui_features.AdminUiFeatureTests.test_android_runtime_ui_removed_and_sidebar_scrolls) | 断言私有 drpyProbe 等元素存在 | 同上 | 2026-11-28
+test_drpy_local_file_import_entry (test_admin_ui_features.AdminUiFeatureTests.test_drpy_local_file_import_entry) | 私有 DRPY 本地导入入口已剥离 | 同上 | 2026-11-28
+test_unique_ids_and_layout_preserved (test_admin_ui_features.AdminUiFeatureTests.test_unique_ids_and_layout_preserved) | 断言私有页面元素 id | 同上 | 2026-11-28
+test_https_and_client_profiles_keep_virtual_libraries (test_ingress.IngressTests.test_https_and_client_profiles_keep_virtual_libraries) | patch 私有 guard_native_enabled 属性 | 上游测试改用 create=True 或公开该开关 | 2026-11-28
+test_proxy_preserves_signature_path_query_and_authentication (test_ingress.IngressTests.test_proxy_preserves_signature_path_query_and_authentication) | patch 私有 guard_native_enabled 属性 | 同上 | 2026-11-28
+test_wall_converges_degraded_then_retries_incrementally (test_search_open_chain_qa.FolderDegradedWallTests.test_wall_converges_degraded_then_retries_incrementally) | 线路墙在定制版关闭；定制版 target_lines 按集名跨线路对齐（合并选集的基础），夹具中第二条线路对不上第 1 集 | 上游墙测试改为不依赖 target_lines 位置语义，或定制版放弃集名对齐 | 2026-12-01
+test_stream_list_item_guid_minted_link_is_unresolvable (test_relay_and_folder_contract_qa.LinkResolvabilityTests.test_stream_list_item_guid_minted_link_is_unresolvable) | 定制规则：未在配置中的（已删除）资源站线路不再使用，夹具线路 custom_abc 未登记为资源站 → 404 | 夹具登记该资源站，或用户放弃“停用/删除源不再播放”规则 | 2026-12-01
+test_base_driver_defaults_to_strict_same_origin (test_resolver_media_policy.BaseDriverPolicyTests.test_base_driver_defaults_to_strict_same_origin) | 红果解析服务资产取自作者 1.4.91 安装包（旧版，无该媒体同源/白名单策略）；定制版已改为解析服务与容器仅监听 127.0.0.1 降低暴露面 | 取得带媒体策略的新版 hongguo-resolver 资产后替换 | 2026-12-04
+test_declared_cross_origin_resources_are_proxied (test_resolver_media_policy.MediaPolicyTests.test_declared_cross_origin_resources_are_proxied) | 红果解析服务资产取自作者 1.4.91 安装包（旧版，无该媒体同源/白名单策略）；定制版已改为解析服务与容器仅监听 127.0.0.1 降低暴露面 | 取得带媒体策略的新版 hongguo-resolver 资产后替换 | 2026-12-04
+test_policy_defaults_to_strict_and_rejects_weak_suffixes (test_resolver_media_policy.MediaPolicyTests.test_policy_defaults_to_strict_and_rejects_weak_suffixes) | 红果解析服务资产取自作者 1.4.91 安装包（旧版，无该媒体同源/白名单策略）；定制版已改为解析服务与容器仅监听 127.0.0.1 降低暴露面 | 取得带媒体策略的新版 hongguo-resolver 资产后替换 | 2026-12-04
+test_redirect_outside_allowlist_is_rejected (test_resolver_media_policy.MediaPolicyTests.test_redirect_outside_allowlist_is_rejected) | 红果解析服务资产取自作者 1.4.91 安装包（旧版，无该媒体同源/白名单策略）；定制版已改为解析服务与容器仅监听 127.0.0.1 降低暴露面 | 取得带媒体策略的新版 hongguo-resolver 资产后替换 | 2026-12-04
+test_redirect_within_allowlist_is_accepted (test_resolver_media_policy.MediaPolicyTests.test_redirect_within_allowlist_is_accepted) | 红果解析服务资产取自作者 1.4.91 安装包（旧版，无该媒体同源/白名单策略）；定制版已改为解析服务与容器仅监听 127.0.0.1 降低暴露面 | 取得带媒体策略的新版 hongguo-resolver 资产后替换 | 2026-12-04
+test_site_conf_overrides_driver_attributes (test_resolver_media_policy.MediaPolicyTests.test_site_conf_overrides_driver_attributes) | 红果解析服务资产取自作者 1.4.91 安装包（旧版，无该媒体同源/白名单策略）；定制版已改为解析服务与容器仅监听 127.0.0.1 降低暴露面 | 取得带媒体策略的新版 hongguo-resolver 资产后替换 | 2026-12-04
+test_suffix_match_requires_dns_label_boundary (test_resolver_media_policy.MediaPolicyTests.test_suffix_match_requires_dns_label_boundary) | 红果解析服务资产取自作者 1.4.91 安装包（旧版，无该媒体同源/白名单策略）；定制版已改为解析服务与容器仅监听 127.0.0.1 降低暴露面 | 取得带媒体策略的新版 hongguo-resolver 资产后替换 | 2026-12-04
+test_token_origin_still_must_match_registered_target (test_resolver_media_policy.MediaPolicyTests.test_token_origin_still_must_match_registered_target) | 红果解析服务资产取自作者 1.4.91 安装包（旧版，无该媒体同源/白名单策略）；定制版已改为解析服务与容器仅监听 127.0.0.1 降低暴露面 | 取得带媒体策略的新版 hongguo-resolver 资产后替换 | 2026-12-04
+test_undeclared_cross_origin_still_rejected (test_resolver_media_policy.MediaPolicyTests.test_undeclared_cross_origin_still_rejected) | 红果解析服务资产取自作者 1.4.91 安装包（旧版，无该媒体同源/白名单策略）；定制版已改为解析服务与容器仅监听 127.0.0.1 降低暴露面 | 取得带媒体策略的新版 hongguo-resolver 资产后替换 | 2026-12-04
+test_racing_off_keeps_user_selected_line_in_master (test_line_consistency.PresetRespectsExplicitLineTests.test_racing_off_keeps_user_selected_line_in_master) | custom 自动起播不受「最快线」开关约束（本分支既有播放策略，改动需用户授权） | 用户同意采用上游开关语义 | 2026-12-05
+test_fine_drill_with_library_ancestor_returns_resources (test_audit_bg_tasks.BrowseParentPriorityTests.test_fine_drill_with_library_ancestor_returns_resources) | custom 海量片库列表保留原生影片卡（_vod_directory_card 不转线路文件夹），断言的线路文件夹形态不适用；下钻判定本身已生效 | 恢复线路文件夹卡时 | 2026-12-05
+test_write_no_longer_requires_admin_login (test_audit_batch_lead.AdminGetGateTests.test_write_no_longer_requires_admin_login) | custom 保留管理台写操作鉴权（管理员或局域网免登录 + 专用头），不采用上游 1.4.2 的完全放开 | 用户决定放开写鉴权时 | 2026-12-05
+test_non_fixed_direct_hls_redirect_keeps_auto (test_line_consistency.DirectFixedLineTests.test_non_fixed_direct_hls_redirect_keeps_auto) | custom 播放前按「已启用资源站」过滤线路（_enabled_target），用例夹具的线路来源未在配置中启用，返回 502 属预期 | 用例补充已启用源夹具时 | 2026-12-06
+test_config_clamps_offset (test_danmaku_ass.AssOffsetConfigTests.test_config_clamps_offset) | custom 保留管理台写操作鉴权（管理员或局域网免登录+专用头），上游用例未带鉴权返回 403 属预期 | 用户决定放开写鉴权时 | 2026-12-08
+test_for_title_result_is_marked_enabled_for_player (test_danmaku_ui.DanmakuCommentsContractTests.test_for_title_result_is_marked_enabled_for_player) | 同上：写操作鉴权 403 | 用户决定放开写鉴权时 | 2026-12-08
