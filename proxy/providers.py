@@ -306,9 +306,9 @@ def parse_cms_xml(text: str) -> dict | None:
             "vod_play_url": "$$$".join(groups),
         }
         out.append(vod)
-    return {"code": 1, "list": out, "class": classes,
-            "pagecount": list_node.get("pagecount"), "page": list_node.get("page"),
-            "total": list_node.get("recordcount")}
+    return {"code": 1, "page": _attr_int("page") or 1,
+            "pagecount": _attr_int("pagecount"),
+            "total": _attr_int("recordcount"), "list": out, "class": classes}
 
 
 def _cms_response(response) -> dict | None:
@@ -561,6 +561,11 @@ async def fill_play_details(client: httpx.AsyncClient, api: str, vods: list[dict
                 v["vod_play_url"] = hit["vod_play_url"]
                 if hit.get("vod_play_from"):
                     v["vod_play_from"] = hit["vod_play_from"]
+                # custom: 列表接口（ac=list）常不带海报/年份/简介，详情里有就一并补上，
+                # 否则海量库整页卡片没有海报。
+                for k, val in hit.items():
+                    if val not in (None, "") and not v.get(k):
+                        v[k] = val
         cmscompat.remember(api, ids_key=st["ids_key"])
         return
 
@@ -604,20 +609,22 @@ async def search_source(client: httpx.AsyncClient, source: dict,
             if _raise:
                 raise
             return []
-    params = {"ac": "detail", "wd": keyword}
+    # 上游 1.4.32：按 cmscompat 策略表兼容各类 CMS（XML/RSS、POST 搜索回退、
+    # pg/page 与 wd/keyword 参数差异），响应统一归一成苹果CMS 结构。
     try:
-        j = await cms_feed(client, source["api"], params, HTTP_TIMEOUT)
+        j = await cms_list(client, source["api"], {"wd": keyword}, action="search")
     except Exception:
         if _raise:
             raise
         return []
-    if not isinstance(j, dict) or j.get("code") not in (1, "1"):
+    if not _cms_empty_ok(j):
         if _raise:
             raise RuntimeError("invalid_response")
         return []
     rows = j.get("list") or []
-    if not any(str(v.get("vod_play_url") or "").strip()
-               for v in rows if isinstance(v, dict)):
+    # 列表页不带播放地址的 CMS（自研 JSON / 部分海洋CMS皮肤）补一次详情
+    if rows and not any(str(v.get("vod_play_url") or "").strip()
+                        for v in rows if isinstance(v, dict)):
         try:
             await fill_play_details(client, source["api"], rows)
         except Exception:
@@ -967,7 +974,8 @@ async def _search_cms(keyword: str, sources,
                             soft_timeout: float | None = None,
                             *, early_min_wait: float | None = None,
                             early_min_results: int | None = None,
-                            progress: dict | None = None) -> list[OnlineTitle]:
+                            progress: dict | None = None,
+                            on_progress=None) -> list[OnlineTitle]:
     """纯普通 CMS 源：不限并发扇出（保留上游软超时），最大化搜索速度。
 
     与含 T4/真机源时的 Semaphore(8) 交错调度分开，避免几个慢 CMS 源占满槽位拖死其它源。
@@ -1028,6 +1036,8 @@ async def _search_cms(keyword: str, sources,
                                 collected.append(r)
                         except Exception:
                             pass
+                    if done and on_progress is not None:
+                        on_progress([item for rows in collected for item in rows])
                     # 过了最小等待、结果已够多，且样本里确有相关命中：才提前收手。
                     # 只有凑数的"最新上架"页不算（否则会把在途的真实命中源取消）。
                     total = sum(len(x) for x in collected)
@@ -1055,10 +1065,12 @@ async def search_all(keyword: str, sources=None,
                      *, budget: float | None = None,
                      early_min_wait: float | None = None,
                      early_min_results: int | None = None,
-                     progress: dict | None = None) -> list[OnlineTitle]:
+                     progress: dict | None = None,
+                     on_progress=None) -> list[OnlineTitle]:
     """搜索扇出：普通 CMS 与重源使用独立调度池。
 
     ``progress`` 是可选的生产者状态字典；旧调用方仍只接收标题列表。
+    custom: ``on_progress`` 在纯 CMS 扇出中每批返回累计结果（榜单绑定提前发布）。
     """
     import asyncio
     sources = DEFAULT_SOURCES if sources is None else sources
@@ -1072,6 +1084,8 @@ async def search_all(keyword: str, sources=None,
             _early["early_min_results"] = early_min_results
         if progress is not None:
             _early["progress"] = progress
+        if on_progress is not None:
+            _early["on_progress"] = on_progress
         return await _search_cms(
             keyword, sources, soft_timeout if budget is None else budget, **_early)
     # Fast CMS tasks start immediately.  Only heavy sources consume the bounded

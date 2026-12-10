@@ -24,7 +24,8 @@ concurrency:
 jobs:
   update:
     # 只处理正式版 Release；手动派发不受限
-    if: ${{ github.event_name != 'release' || github.event.release.prerelease == false }}
+    # custom: 仅原作者仓库维护 moo.json；自定义 fork 发布时不得改写 main。
+    if: ${{ github.repository == 'yujian0815/fnmedia-ext' && (github.event_name != 'release' || github.event.release.prerelease == false) }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
