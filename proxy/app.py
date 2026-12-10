@@ -17296,7 +17296,8 @@ async def _ensure_playable(picked: dict, request: Request,
 
 async def _resolve_if_needed(picked: dict, request: Request) -> dict:
     """把播放页(/share/<id>)或 302 跳转地址解析成真实媒体地址（原地更新）。"""
-    elif picked and picked.get("xinmo"):
+    # custom：上游 1.4.11 公开构建剥离时删掉了前一个 if 分支，留下孤立 elif（SyntaxError）。
+    if picked and picked.get("xinmo"):
         await _resolve_xinmo(picked)
     if picked and picked.get("redirect"):
         real = await providers.resolve_redirect(
