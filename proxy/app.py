@@ -21202,13 +21202,24 @@ async def _poster_fetch_once(request: Request, u: str, headers: dict, host: str)
 _POSTER_WARM_SEM: asyncio.Semaphore | None = None
 
 
+def _online_tok(path: str) -> str | None:
+    """海报路径 → 代理 token。上游 1.4.20 起 inject._poster 返回 /v/api/v1/sys/img/online/
+    前缀（旧为 /online/）；custom 的海报兜底链/预热两种前缀都认。"""
+    path = str(path or "")
+    for pre in ("/v/api/v1/sys/img/online/", "/online/"):
+        if path.startswith(pre):
+            return path[len(pre):]
+    return None
+
+
 def _poster_src_of_brief(b: dict) -> str:
     """brief → 海报源 URL（与海报墙实际请求的同一个缓存键）；非在线图返回空。"""
     try:
         path = inj._poster_for_brief(b)
-        if not path.startswith("/online/"):
+        tok = _online_tok(path)
+        if tok is None:
             return ""
-        u = _decode_poster_tok(path[len("/online/"):])[0]
+        u = _decode_poster_tok(tok)[0]
         return _normalize_poster_url(u) if u.startswith("http") else ""
     except Exception:  # noqa: BLE001
         return ""
@@ -21389,9 +21400,9 @@ async def movie_backdrop_image(guid:str,request:Request):
     _,kind,title,year,fallback=context
     metadata=await titlemeta.resolve(kind,title,year)
     async def serve(url):
-        path=inj._poster(url)
-        if not path.startswith('/online/'):return _poster_fallback()
-        return await _serve_online_poster(path[len('/online/'):],request)
+        tok=_online_tok(inj._poster(url))
+        if tok is None:return _poster_fallback()
+        return await _serve_online_poster(tok,request)
     image=metadata.get('backdrop','')
     if image:
         response=await serve(image)
@@ -21423,10 +21434,10 @@ async def episode_still_image(episode_guid: str, request: Request, original: boo
     if image and original:image=episodeart.original_image(image)
     elif image and thumbnail:image=episodeart.thumbnail_image(image)
     async def serve(url,crop):
-        path=inj._poster(url)
-        if not path.startswith('/online/'):return None
+        tok=_online_tok(inj._poster(url))
+        if tok is None:return None
         extra={'landscape':True} if crop else {}
-        response=await _serve_online_poster(path[len('/online/'):],request,**extra)
+        response=await _serve_online_poster(tok,request,**extra)
         if response.status_code==200 and 'image/svg' not in response.headers.get('content-type',''):
             return response
         return None

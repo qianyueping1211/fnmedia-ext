@@ -1,5 +1,5 @@
-# 上游公开源码 v1.4.16 原样运行全量测试的既有失败（自动生成，迁移上游版本时重新生成）。
-# 生成：git worktree add /tmp/up v1.4.16 && cd /tmp/up && FNM_STATE_DIR=$(mktemp -d) python -m unittest discover -s tests -v（1.4.16 公开包 app.py 有孤立 elif 语法错误，生成前仅把该行改为 if）（1.4.16 仅在 1.4.15 基础上追加 test_drpy_pool：公开包缺私有 drpy 模块）
+# 上游公开源码 v1.4.20 原样运行全量测试的既有失败（自动生成，迁移上游版本时重新生成）。
+# 生成：git worktree add /tmp/up v1.4.20 && cd /tmp/up && FNM_STATE_DIR=$(mktemp -d) python -m unittest discover -s tests -v（1.4.20 公开包 app.py 有孤立 elif 语法错误，生成前仅把该行改为 if）
 # 原因：公开剥离版缺私有模块/页面、部分用例依赖 ffmpeg/网络/私有夹具；本分支只要求不新增失败。
 test_cards_live_in_their_functional_sections (test_admin_ui_features.AdminUiFeatureTests.test_cards_live_in_their_functional_sections) (element='engCleanBtn', page='engine')
 test_cards_live_in_their_functional_sections (test_admin_ui_features.AdminUiFeatureTests.test_cards_live_in_their_functional_sections)
@@ -28,6 +28,7 @@ test_fill_skips_failures (test_catalog_tvbox.TvboxFillTests.test_fill_skips_fail
 test_guard_page_and_failure_are_soft (test_catalog_tvbox.TvboxPageTests.test_guard_page_and_failure_are_soft)
 test_clean_work_tmp (unittest.loader._FailedTest.test_clean_work_tmp)
 test_danmaku (unittest.loader._FailedTest.test_danmaku)
+test_dduo_optional (unittest.loader._FailedTest.test_dduo_optional)
 test_site_auto_falls_back_to_js_rule_when_engine_verify_fails (test_driver_admin.DriverSiteOpsTests.test_site_auto_falls_back_to_js_rule_when_engine_verify_fails)
 test_site_auto_keeps_js_rule_when_engine_also_cannot_play (test_driver_admin.DriverSiteOpsTests.test_site_auto_keeps_js_rule_when_engine_also_cannot_play)
 test_site_auto_routes_bare_root_detail_into_site_add (test_driver_admin.DriverSiteOpsTests.test_site_auto_routes_bare_root_detail_into_site_add)
@@ -38,6 +39,7 @@ test_site_auto_routes_slug_detail_site_into_site_add (test_driver_admin.DriverSi
 test_site_auto_routes_unplayable_js_rule_into_engine_site (test_driver_admin.DriverSiteOpsTests.test_site_auto_routes_unplayable_js_rule_into_engine_site)
 test_site_auto_without_js_generator_is_honest (test_driver_admin.DriverSiteOpsTests.test_site_auto_without_js_generator_is_honest)
 test_js_import_route_requires_token_and_returns_steps (test_driver_routes.DriverRouteTests.test_js_import_route_requires_token_and_returns_steps)
+test_drpy_pool (unittest.loader._FailedTest.test_drpy_pool)
 test_drpy_probe_only_runs_the_requested_source (test_engine_health.EngineHealthProbeTests.test_drpy_probe_only_runs_the_requested_source)
 test_guard_native_probe_reports_empty_keyword_as_failure (test_engine_health.EngineHealthProbeTests.test_guard_native_probe_reports_empty_keyword_as_failure)
 test_guard_native_probe_uses_home_before_keyword (test_engine_health.EngineHealthProbeTests.test_guard_native_probe_uses_home_before_keyword)
@@ -163,4 +165,3 @@ test_tv_folder_keeps_tv_model_and_episode_count (test_vod_line_folders.VodLineFo
 test_folder_appends_pansou_card_at_end (test_vod_line_folders.VodPansouCardTests.test_folder_appends_pansou_card_at_end)
 test_pansou_card_only_when_available (test_vod_line_folders.VodPansouCardTests.test_pansou_card_only_when_available)
 test_stream_list_pansou_carries_line_media_guid (test_vod_line_folders.VodPansouCardTests.test_stream_list_pansou_carries_line_media_guid)
-test_drpy_pool (unittest.loader._FailedTest.test_drpy_pool)
