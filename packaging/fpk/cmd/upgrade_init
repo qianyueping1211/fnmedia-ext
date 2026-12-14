@@ -37,8 +37,33 @@ if [ -f "${FNMEDIA_REPO_DIR}/proxy/assets/guard-engine/build/guard-engine.jar" ]
 fi
 BACKUP_DIR="${TRIM_PKGVAR:-/tmp}/upgrade-backup"
 rm -rf "${BACKUP_DIR}"; mkdir -p "${BACKUP_DIR}"
-if [ -d "${FNMEDIA_REPO_DIR}/state" ]; then
-  tar --ignore-failed-read -czf "${BACKUP_DIR}/state.tar.gz" \
-    -C "${FNMEDIA_REPO_DIR}" state >> "${FNMEDIA_LOG}" 2>&1 || true
+# custom: 海报本地缓存（可达数百 MB）不压缩进备份：整目录挪走，升级后挪回。
+# 同一文件系统时 mv 是瞬时的；挪不走就放弃缓存（下次浏览重新缓存），不影响升级。
+if [ -d "${FNMEDIA_REPO_DIR}/state/poster_cache" ]; then
+  mv "${FNMEDIA_REPO_DIR}/state/poster_cache" "${BACKUP_DIR}/poster_cache" >> "${FNMEDIA_LOG}" 2>&1 \
+    || rm -rf "${FNMEDIA_REPO_DIR}/state/poster_cache" "${BACKUP_DIR}/poster_cache"
 fi
+if [ -d "${FNMEDIA_REPO_DIR}/state" ]; then
+  # custom: 播放记录/配置/订阅都在 state/，备份失败必须中止升级，
+  # 否则应用中心重建 repo/ 后数据无声丢失。
+  if ! tar --ignore-failed-read --exclude='state/poster_cache' -czf "${BACKUP_DIR}/state.tar.gz" \
+      -C "${FNMEDIA_REPO_DIR}" state >> "${FNMEDIA_LOG}" 2>&1; then
+    [ -d "${BACKUP_DIR}/poster_cache" ] && mv "${BACKUP_DIR}/poster_cache" \
+      "${FNMEDIA_REPO_DIR}/state/poster_cache" >> "${FNMEDIA_LOG}" 2>&1
+    echo "备份 state 失败（磁盘空间不足？），已中止升级，数据未改动" >> "${FNMEDIA_LOG}"
+    exit 1
+  fi
+fi
+# custom: 与插件内热替换一致，同时保留用户自行导入的本地资产（Guard 源、spider jar、
+# catvod/drpy 脚本、*local.json）。这些不随安装包分发，应用中心重建 repo 时会丢。
+ASSETS=()
+for _d in proxy/assets/guard proxy/assets/spiders proxy/assets/catvod proxy/assets/drpy; do
+  [ -d "${FNMEDIA_REPO_DIR}/${_d}" ] && ASSETS+=("${_d}")
+done
+if [ "${#ASSETS[@]}" -gt 0 ]; then
+  tar --ignore-failed-read -czf "${BACKUP_DIR}/assets.tar.gz" \
+    -C "${FNMEDIA_REPO_DIR}" "${ASSETS[@]}" >> "${FNMEDIA_LOG}" 2>&1 || true
+fi
+( cd "${FNMEDIA_REPO_DIR}" && find proxy -name '*local.json' -type f 2>/dev/null \
+  | tar --ignore-failed-read -czf "${BACKUP_DIR}/localjson.tar.gz" -T - ) >> "${FNMEDIA_LOG}" 2>&1 || true
 exit 0

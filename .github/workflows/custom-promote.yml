@@ -1,0 +1,34 @@
+# custom: 把已测试的预发布版转为正式版（不重新打包，安装包与测试时完全一致）。
+# 用法：把要转正的 tag（如 v1.4.1-beta.1-custom.9）写入 custom/PROMOTE，提交并推送到 custom/main。
+name: Custom promote
+
+on:
+  push:
+    branches: [custom/main]
+    paths: [custom/PROMOTE]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: custom-release
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    if: github.repository == 'qianyueping1211/fnmedia-ext'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Promote prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$(tr -d '[:space:]' < custom/PROMOTE)"
+          [ -n "$tag" ] || { echo "custom/PROMOTE 为空，跳过"; exit 0; }
+          gh release view "$tag" >/dev/null || { echo "Release $tag 不存在" >&2; exit 1; }
+          title="$(gh release view "$tag" --json name --jq .name | sed 's/（测试版）$//')"
+          gh release edit "$tag" --prerelease=false --latest --title "$title"
+          echo "已转为正式版：$tag"

@@ -9,7 +9,10 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "proxy"))
 
-import panali
+try:
+    import panali
+except ImportError:  # custom: 公开构建剥离了私有网盘模块 → 整体 skip
+    raise unittest.SkipTest("panali 私有模块不在公开构建中")
 
 
 class PanaliCredCoexistTests(unittest.TestCase):
