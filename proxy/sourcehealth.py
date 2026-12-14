@@ -31,6 +31,9 @@ DEAD_COOLDOWN = 3 * 60           # 判死后冷却 3 分钟，之后给一次试
 DEGRADED_FAIL_RATE = 0.6         # 样本足够时，失败率高于此判差
 MIN_SAMPLES = 6                  # 低于此样本不做失败率判级，避免偶发误杀
 SLOW_LATENCY = 12.0              # 平均延迟超过此秒视为慢源
+# custom: “根本连不上”（DNS 失败/拒绝连接/连接超时）是比 404 更强的整站信号：
+# 连续 2 次即熔断，让后续起播直接跳过，不再每部片先撞一次超时再换线。
+HARD_DEAD_FAILS = 2
 _MAX_KEYS = 2000
 
 
@@ -75,7 +78,7 @@ def source_key_of(line: str | None, picked: dict | None = None) -> str:
     return line or ""
 
 
-def record(key: str, ok: bool, latency: float = 0.0) -> None:
+def record(key: str, ok: bool, latency: float = 0.0, hard: bool = False) -> None:
     key = (key or "").strip()
     if not key:
         return
@@ -96,12 +99,14 @@ def record(key: str, ok: bool, latency: float = 0.0) -> None:
         if ok:
             s["ok"] += 1
             s["fails"] = 0
+            s["hard"] = 0
             s["last_ok"] = now
             s["dead_until"] = 0.0
         else:
             s["fails"] = int(s.get("fails", 0)) + 1
             s["last_fail"] = now
-            if s["fails"] >= DEAD_FAILS:
+            s["hard"] = (int(s.get("hard", 0)) + 1) if hard else 0
+            if s["fails"] >= DEAD_FAILS or s["hard"] >= HARD_DEAD_FAILS:
                 s["dead_until"] = now + DEAD_COOLDOWN
 
 

@@ -8,7 +8,10 @@ from unittest.mock import patch, AsyncMock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "proxy"))
 
-import pansou
+try:
+    import pansou
+except ImportError:  # custom: 公开构建剥离了私有 pansou 模块 → 整体 skip，不在收集阶段报错
+    raise unittest.SkipTest("pansou 私有模块不在公开构建中")
 import app as appmod
 
 

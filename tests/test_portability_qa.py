@@ -231,6 +231,10 @@ _A4_ALLOW = {
         {"kind": "whitelist", "why": "ffmpeg 本地输入代理，端口由 server_address 动态分配"},
     ("proxy/hongguo_deploy.py", "http://192.168.31.168"):
         {"kind": "whitelist", "why": "仅用于迁移比对的历史旧值（LEGACY_RESOLVER_API），不发起请求"},
+    # custom: 红果容器本机端口改为 38787（HONGGUO_PORT），基址可由 HONGGUO_BASE 覆盖。
+    # 必须排在其它 hongguo_deploy 条目之后（按插入顺序取第一个命中）。
+    ("proxy/hongguo_deploy.py", "http://127.0.0.1:"):
+        {"kind": "env", "env": "HONGGUO_BASE", "why": "红果容器基址可 env 覆盖，端口取 HONGGUO_PORT"},
 }
 
 _A1_RX = r"^/(?:vol1|vol2|usr/local/apps)(?:/|$)"
