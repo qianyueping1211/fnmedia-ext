@@ -1,5 +1,5 @@
-# 上游公开源码 v1.4.15 原样运行全量测试的既有失败（自动生成，迁移上游版本时重新生成）。
-# 生成：git worktree add /tmp/up v1.4.15 && cd /tmp/up && FNM_STATE_DIR=$(mktemp -d) python -m unittest discover -s tests -v（1.4.15 公开包 app.py 有孤立 elif 语法错误，生成前仅把该行改为 if）
+# 上游公开源码 v1.4.16 原样运行全量测试的既有失败（自动生成，迁移上游版本时重新生成）。
+# 生成：git worktree add /tmp/up v1.4.16 && cd /tmp/up && FNM_STATE_DIR=$(mktemp -d) python -m unittest discover -s tests -v（1.4.16 公开包 app.py 有孤立 elif 语法错误，生成前仅把该行改为 if）（1.4.16 仅在 1.4.15 基础上追加 test_drpy_pool：公开包缺私有 drpy 模块）
 # 原因：公开剥离版缺私有模块/页面、部分用例依赖 ffmpeg/网络/私有夹具；本分支只要求不新增失败。
 test_cards_live_in_their_functional_sections (test_admin_ui_features.AdminUiFeatureTests.test_cards_live_in_their_functional_sections) (element='engCleanBtn', page='engine')
 test_cards_live_in_their_functional_sections (test_admin_ui_features.AdminUiFeatureTests.test_cards_live_in_their_functional_sections)
@@ -163,3 +163,4 @@ test_tv_folder_keeps_tv_model_and_episode_count (test_vod_line_folders.VodLineFo
 test_folder_appends_pansou_card_at_end (test_vod_line_folders.VodPansouCardTests.test_folder_appends_pansou_card_at_end)
 test_pansou_card_only_when_available (test_vod_line_folders.VodPansouCardTests.test_pansou_card_only_when_available)
 test_stream_list_pansou_carries_line_media_guid (test_vod_line_folders.VodPansouCardTests.test_stream_list_pansou_carries_line_media_guid)
+test_drpy_pool (unittest.loader._FailedTest.test_drpy_pool)
