@@ -21135,7 +21135,9 @@ async def _serve_online_poster(tok_path: str, request: Request,
         if isinstance(exc, (httpx.ConnectTimeout, httpx.ConnectError,
                             httpx.PoolTimeout, httpx.RemoteProtocolError)):
             _poster_host_failed(host)
-        _poster_mark_bad(u, 600)
+        # custom：网络类失败不再按单张 URL 负缓存 10 分钟——交给上游图床级熔断
+        # （连接级失败计数、短窗自动恢复）；ReadTimeout 只是这张图慢，下次照常回源。
+        # 403/404/410 等确定性坏图仍按 URL 负缓存。
         return _failed_poster(want_landscape)
 
     # 角标（网盘资源 / 源健康点）与横幅裁切（播放历史 backdrop）一次完成：

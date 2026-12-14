@@ -37,3 +37,4 @@ test_submit_creates_issue_without_leaking_token (test_feedback_pool.FeedbackPool
 test_submit_maps_github_permission_error (test_feedback_pool.FeedbackPoolTests.test_submit_maps_github_permission_error) | custom 保留管理台写操作鉴权（管理员或局域网免登录+专用头），上游用例未带鉴权返回 403 属预期 | 用户决定放开写鉴权时 | 2026-12-09
 test_submit_rate_limited (test_feedback_pool.FeedbackPoolTests.test_submit_rate_limited) | custom 保留管理台写操作鉴权（管理员或局域网免登录+专用头），上游用例未带鉴权返回 403 属预期 | 用户决定放开写鉴权时 | 2026-12-09
 test_submit_rejects_short_input (test_feedback_pool.FeedbackPoolTests.test_submit_rejects_short_input) | custom 保留管理台写操作鉴权（管理员或局域网免登录+专用头），上游用例未带鉴权返回 403 属预期 | 用户决定放开写鉴权时 | 2026-12-09
+test_window_prefetches_four_pages_ahead (test_catalog_lookahead.WindowLookaheadTests.test_window_prefetches_four_pages_ahead) | custom 按 AGENTS.md 只授权预取下一窗，上游 4 窗收回为 1 窗（见 test_custom_1415_merge） | 用户授权放大预取窗口时移除 | 2026-12-14

@@ -1198,7 +1198,7 @@ class Catalog:
         self._dense_lru.pop(sk, None)
         self._dense_count.pop(sk, None)
         self._seen_guids.pop(sk, None)
-        self._seen_titles.pop(sk, None)
+        getattr(self, "_seen_titles", {}).pop(sk, None)
         self._scanned_page.pop(sk, None)
         self._dense_done.discard(sk)
         self._dense_stall.pop(sk, None)
@@ -2740,6 +2740,8 @@ class Catalog:
         self._dense[k] = keep
         self._dense_count[k] = len(keep)
         self._seen_guids[k] = {b.get("guid") for b in keep}
+        if not hasattr(self, "_seen_titles"):
+            self._seen_titles = {}
         self._seen_titles[k] = {_dup_key(b) for b in keep if _dup_key(b)}
         self._scanned_page[k] = int((scanned or {}).get(k) or 1)
         cost = sum(_brief_bytes(b) for b in keep)
