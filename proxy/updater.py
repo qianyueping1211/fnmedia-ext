@@ -197,7 +197,8 @@ def _watchdog_timeout(snap: dict) -> tuple[str, str] | None:
     install_started/apply_result_path，此时不能返回 None 永久卡死，应以
     state.json 的 mtime 兜底计时。
     """
-    started = float(snap.get("install_started") or 0)
+    # custom：started_at（发起更新时刻）优先于 state.json 的 mtime 兜底
+    started = float(snap.get("install_started") or snap.get("started_at") or 0)
     if not started:
         started = _state_file_mtime()
     if not started:
