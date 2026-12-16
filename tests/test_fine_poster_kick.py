@@ -19,6 +19,8 @@ class FinePosterKickTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(app.catalogmod.catalog, "fine_categories", return_value=cats), \
                 patch.object(app.catalog, "cached_page_posters",
                              side_effect=lambda k, n=8, *a: posters[k]), \
+                patch.object(app.catalog, "cached_page_briefs",   # 上游 1.4.23 起封面墙用 briefs
+                             side_effect=lambda k, n=8, *a: [{"poster": u} for u in posters[k]]), \
                 patch.object(app.catalog, "get_page", new=get_page):
             client = app._client_of(app.Request({"type": "http", "method": "GET", "path": "/",
                                                  "query_string": b"", "headers": []}))

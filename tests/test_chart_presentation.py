@@ -5,6 +5,13 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'proxy'))
 import app,inject,charts,store as sm
 from store import Store
 
+
+def _pu(p):
+    """custom：上游 1.4.28 起海报 token 带片名/年份（JSON），按解码后的图源 URL 比较。"""
+    import app as _a
+    tok=_a._online_tok(p)
+    return _a._decode_poster_tok(tok.split('?')[0][:-4])[0] if tok else p
+
 class ChartPresentationTests(unittest.TestCase):
  def setUp(self):
   self.item={'guid':'chart-cover','id':'123','cat':'tv','title':'榜单片名','year':'2026','rating':8.6,'cover':'https://douban.test/cover.jpg'}
@@ -20,7 +27,7 @@ class ChartPresentationTests(unittest.TestCase):
   with patch.object(charts.chart_cache,'get_guid',return_value=self.item),patch.object(sm,'store',st):
    card=inject.search_item(self.b);detail=inject.detail_item(self.b);season=inject.season_item(self.b,st.seasons(self.b['guid'])[0])
   poster=inject._poster(self.item['cover'])
-  self.assertEqual(card['poster'],poster);self.assertEqual(detail['posters'],poster);self.assertEqual(season['posters'],poster)
+  self.assertEqual(_pu(card['poster']),_pu(poster));self.assertEqual(_pu(detail['posters']),_pu(poster));self.assertEqual(_pu(season['posters']),_pu(poster))
   self.assertEqual(detail['title'],self.item['title']);self.assertEqual(detail['release_date'],'2026');self.assertEqual(card['vote_average'],'8.6')
   self.assertEqual(self.b['poster'],'https://source.test/cover.jpg')
  def test_chart_refresh_and_missing_cover_use_local_fallbacks(self):
@@ -32,11 +39,11 @@ class ChartPresentationTests(unittest.TestCase):
   with patch.object(charts.chart_cache,'get_guid',return_value=None):self.assertEqual(inject._f(self.b,'poster'),self.b['poster'])
   item=dict(self.item,cover='')
   with patch.object(app.store,'get_title_by_guid',return_value=self.b),patch.object(charts.chart_cache,'get_guid',return_value=None):
-   self.assertEqual(app.chart_card(item)['poster'],inject._poster(self.b['poster']))
+   self.assertEqual(_pu(app.chart_card(item)['poster']),_pu(inject._poster(self.b['poster'])))
  def test_non_chart_resources_still_use_their_own_poster(self):
   self.b.pop('chart')
   with patch.object(charts.chart_cache,'get_guid',side_effect=AssertionError('not a chart')):
-   self.assertEqual(inject.search_item(self.b)['poster'],inject._poster(self.b['poster']))
+   self.assertEqual(_pu(inject.search_item(self.b)['poster']),_pu(inject._poster(self.b['poster'])))
 
 
 class ColdChartDetailTests(unittest.IsolatedAsyncioTestCase):

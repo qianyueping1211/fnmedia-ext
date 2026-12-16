@@ -7,6 +7,13 @@ import app,artcache,episodeart,titlemeta,inject,store as storemodule
 from starlette.requests import Request
 from starlette.responses import Response
 
+
+def _pu(p):
+    """custom：上游 1.4.28 起海报 token 带片名/年份（JSON），按解码后的图源 URL 比较。"""
+    import app as _a
+    tok=_a._online_tok(p)
+    return _a._decode_poster_tok(tok.split('?')[0][:-4])[0] if tok else p
+
 class TitleMetadataTests(unittest.IsolatedAsyncioTestCase):
  async def asyncSetUp(self):
   self.temp=tempfile.TemporaryDirectory();self.disk=patch.object(artcache,'_PATH',Path(self.temp.name)/'cache.sqlite');self.disk.start()
@@ -102,7 +109,7 @@ class TitleMetadataTests(unittest.IsolatedAsyncioTestCase):
   with patch.object(episodeart,'enabled',return_value=True),patch.object(titlemeta,'schedule',side_effect=AssertionError('poster wall must not start lookup')):
    chart=app.chart_card(item);search=inject.search_item(brief)
   for row in (chart,search):
-   self.assertEqual(row['posters'],inject._poster(item['cover']));self.assertIn('/movie-backdrop/',row['backdrops'])
+   self.assertEqual(_pu(row['posters']),_pu(inject._poster(item['cover'])));self.assertIn('/movie-backdrop/',row['backdrops'])
  def test_detail_art_only_updates_backdrop_and_does_not_change_playback_fields(self):
   data={'guid':'a'*32,'type':'Movie','title':'每时每刻','release_date':'2026','can_play':1,'play_item_guid':'a'*32,'posters':'douban','backdrops':'douban'}
   with patch.object(episodeart,'enabled',return_value=True),patch.object(titlemeta,'schedule'):

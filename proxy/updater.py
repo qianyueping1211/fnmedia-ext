@@ -230,7 +230,9 @@ def _reconcile_installing(snap: dict, now: float | None = None) -> bool:
         snap.update(status="done", progress=f"已是 {cur}（安装已完成）",
                     updated_version=cur, finished_at=now, last_error="")
         return True
-    started = float(snap.get("started_at") or 0)
+    # 有 install_started 的（插件内热更新）交给上游看门狗（#156/#160）；这里只兜
+    # 应用中心升级这类没有脚本/瞬态单元的情况。
+    started = 0.0 if snap.get("install_started") else float(snap.get("started_at") or 0)
     if started and now - started > INSTALL_STALE_SECONDS:
         err = "升级脚本没有返回结果（可能被中断），请重新检查更新后再试"
         snap.update(status="error", progress=f"更新失败：{err}", last_error=err,
@@ -266,7 +268,9 @@ def _restore() -> None:
                     # 看门狗：脚本无结果时校验瞬态单元是否仍活跃 + 是否超时，
                     # 避免 installing 永久卡死（脚本被杀 / systemd-run 失败）。
                     snap["progress"] = "正在应用更新，等待脚本结果确认…"
-                    hit = _watchdog_timeout(snap)
+                    # custom：应用中心手动安装了目标或更新版本 → 直接完成；
+                    # 超 INSTALL_STALE_SECONDS 无结果 → 失败可重试（早于上游看门狗）。
+                    hit = None if _reconcile_installing(snap) else _watchdog_timeout(snap)
                     if hit:
                         ver = _matched_release_version(snap)
                         if ver:
@@ -600,7 +604,9 @@ def _view() -> dict:
                     changed = True
             else:
                 # issue #156：轮询期间同样要跑看门狗，否则脚本被杀后永久卡在 installing。
-                hit = _watchdog_timeout(_STATE)
+                if _reconcile_installing(_STATE):   # custom：见上
+                    changed = True
+                hit = None if _STATE.get("status") != "installing" else _watchdog_timeout(_STATE)
                 if hit:
                     ver = _matched_release_version(_STATE)
                     if ver:
