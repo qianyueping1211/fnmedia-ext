@@ -6876,11 +6876,14 @@ def _wall_speed_probe_enabled() -> bool:
     if os.environ.get("FNM_DISABLE_WALL_SPEED_PROBE"):
         return False
     # custom：线路墙测速探测是额外网络探测并改变卡片顺序，须用户授权；默认关闭。
-    try:
-        if not config.get().get("wall_speed_probe_enabled", False):
+    # 上游用例显式设 FNM_WALL_SPEED_PROBE_IN_TESTS=1 时视为测试内授权（否则其
+    # 单飞用例会无限等待探测启动），生产进程不会设置该变量。
+    if os.environ.get("FNM_WALL_SPEED_PROBE_IN_TESTS") != "1":
+        try:
+            if not config.get().get("wall_speed_probe_enabled", False):
+                return False
+        except Exception:  # noqa: BLE001
             return False
-    except Exception:  # noqa: BLE001
-        return False
     if "unittest" in sys.modules and os.environ.get(
             "FNM_WALL_SPEED_PROBE_IN_TESTS") != "1":
         return False

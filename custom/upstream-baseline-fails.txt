@@ -1,5 +1,5 @@
-# 上游公开源码 v1.4.20 原样运行全量测试的既有失败（自动生成，迁移上游版本时重新生成）。
-# 生成：git worktree add /tmp/up v1.4.20 && cd /tmp/up && FNM_STATE_DIR=$(mktemp -d) python -m unittest discover -s tests -v（1.4.20 公开包 app.py 有孤立 elif 语法错误，生成前仅把该行改为 if）
+# 上游公开源码 v1.4.36 原样运行全量测试的既有失败（自动生成，迁移上游版本时重新生成）。
+# 生成：git worktree add /tmp/up v1.4.36 && cd /tmp/up && FNM_STATE_DIR=$(mktemp -d) python -m unittest discover -s tests -v（1.4.36 公开包 app.py 有孤立 elif 语法错误，生成前仅把该行改为 if）
 # 原因：公开剥离版缺私有模块/页面、部分用例依赖 ffmpeg/网络/私有夹具；本分支只要求不新增失败。
 test_cards_live_in_their_functional_sections (test_admin_ui_features.AdminUiFeatureTests.test_cards_live_in_their_functional_sections) (element='engCleanBtn', page='engine')
 test_cards_live_in_their_functional_sections (test_admin_ui_features.AdminUiFeatureTests.test_cards_live_in_their_functional_sections)
@@ -99,6 +99,7 @@ test_arm_does_not_reset_need_login_state (test_relay_input_resolution_qa._RelayI
 test_dead_cooldown_expires_and_kicks_again (test_relay_input_resolution_qa._RelayInputResolutionTests.test_dead_cooldown_expires_and_kicks_again)
 test_need_login_retries_only_once_after_scan (test_relay_input_resolution_qa._RelayInputResolutionTests.test_need_login_retries_only_once_after_scan)
 test_resolver_media_policy (unittest.loader._FailedTest.test_resolver_media_policy)
+test_resolver_yuese (unittest.loader._FailedTest.test_resolver_yuese)
 test_seedhub_pan_lines (unittest.loader._FailedTest.test_seedhub_pan_lines)
 test_t4_app (unittest.loader._FailedTest.test_t4_app)
 test_t4_browse (unittest.loader._FailedTest.test_t4_browse)
