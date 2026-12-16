@@ -6875,6 +6875,12 @@ def _wall_speed_probe_enabled() -> bool:
     """墙测速探测开关；unittest 进程默认关闭，避免用例互相起后台任务。"""
     if os.environ.get("FNM_DISABLE_WALL_SPEED_PROBE"):
         return False
+    # custom：线路墙测速探测是额外网络探测并改变卡片顺序，须用户授权；默认关闭。
+    try:
+        if not config.get().get("wall_speed_probe_enabled", False):
+            return False
+    except Exception:  # noqa: BLE001
+        return False
     if "unittest" in sys.modules and os.environ.get(
             "FNM_WALL_SPEED_PROBE_IN_TESTS") != "1":
         return False
@@ -19507,6 +19513,18 @@ def _ios_playlist_absolute_uris(body: bytes, request: Request) -> bytes:
     return "".join(out).encode("utf-8")
 
 
+def _seg_prefetch_on() -> bool:
+    """custom：上游 1.4.30/31/36 的分片预取（清单出炉即拉首片、逐片接力、命中等待）
+    改动了起播/分片路径，AGENTS.md 规定须用户另行授权。默认关闭，
+    配置 seg_prefetch_enabled=True 且环境未设 FNM_SEG_PREFETCH=0 时才启用。"""
+    if not segprefetch.ENABLED:
+        return False
+    try:
+        return bool(config.get().get("seg_prefetch_enabled", False))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _seg_remember_dec(item: dict) -> None:
     """把清单里的加密参数按上游 URL 记下来，供下一片接力预取复用。"""
     try:
@@ -19542,8 +19560,9 @@ def _m3u8_resp(body, request: Request, headers: dict = None) -> Response:
     # 登记清单里的分片先后顺序，供 hls_seg 只预取紧跟当前播放位置的下一片（#159）。
     # 解析失败不影响清单本身，绝不让增量逻辑影响播放主路径。
     try:
-        _items = _seg_items(body)
-        segprefetch.register_chain([it["u"] for it in _items])
+        _items = _seg_items(body) if _seg_prefetch_on() else []
+        if _items:
+            segprefetch.register_chain([it["u"] for it in _items])
         if _items:
             # 清单里每一片自带 dec/k/iv：全部登记，接力预取才能按下一片自己的
             # 参数解密（否则会用错 iv 解出垃圾，等于白拉一次）。
@@ -21097,7 +21116,7 @@ async def hls_seg(mg: str, request: Request):
     _is_pan_seg = mg.startswith("pan-")
     # 预取命中：直接应答，不回源。只覆盖普通 GET 分片；Range / AES 解密 / 网盘线已排除。
     _want_prefetch = bool(
-        segprefetch.ENABLED and not _is_pan_seg
+        _seg_prefetch_on() and not _is_pan_seg
         and request.method == "GET"
         and "range" not in request.headers
     )
