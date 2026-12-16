@@ -19517,13 +19517,13 @@ def _ios_playlist_absolute_uris(body: bytes, request: Request) -> bytes:
 
 
 def _seg_prefetch_on() -> bool:
-    """custom：上游 1.4.30/31/36 的分片预取（清单出炉即拉首片、逐片接力、命中等待）
-    改动了起播/分片路径，AGENTS.md 规定须用户另行授权。默认关闭，
-    配置 seg_prefetch_enabled=True 且环境未设 FNM_SEG_PREFETCH=0 时才启用。"""
+    """custom：上游 1.4.30/31/36 的分片预取（清单出炉即拉首片、逐片接力、命中等待）。
+    用户 2026-12-16 授权开启：默认启用；配置 seg_prefetch_enabled=False 或环境
+    FNM_SEG_PREFETCH=0 可关闭。"""
     if not segprefetch.ENABLED:
         return False
     try:
-        return bool(config.get().get("seg_prefetch_enabled", False))
+        return bool(config.get().get("seg_prefetch_enabled", True))
     except Exception:  # noqa: BLE001
         return False
 

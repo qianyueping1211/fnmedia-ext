@@ -31,16 +31,21 @@ def _cfg_with(**kw):
 
 
 class DefaultOffTests(unittest.TestCase):
-    def test_seg_prefetch_off_by_default(self):
+    def test_seg_prefetch_on_by_default_after_authorization(self):
+        # 用户 2026-12-16 授权：默认开启，可用配置关闭
         with mock.patch.object(appmod.config, "get", return_value={}):
+            self.assertEqual(appmod._seg_prefetch_on(), segprefetch.ENABLED)
+        with mock.patch.object(appmod.config, "get",
+                               return_value={"seg_prefetch_enabled": False}):
             self.assertFalse(appmod._seg_prefetch_on())
         with mock.patch.object(appmod.config, "get",
                                return_value={"seg_prefetch_enabled": True}):
             self.assertEqual(appmod._seg_prefetch_on(), segprefetch.ENABLED)
 
-    def test_playlist_does_not_register_chain_when_off(self):
+    def test_playlist_does_not_register_chain_when_switched_off(self):
         body = b"#EXTM3U\n#EXTINF:4,\nhttp://cdn.test/a.ts\n#EXTINF:4,\nhttp://cdn.test/b.ts\n"
-        with mock.patch.object(appmod.config, "get", return_value={}), \
+        with mock.patch.object(appmod.config, "get",
+                               return_value={"seg_prefetch_enabled": False}), \
                 mock.patch.object(segprefetch, "register_chain") as reg, \
                 mock.patch.object(appmod, "_kick_first_seg") as kick:
             try:
