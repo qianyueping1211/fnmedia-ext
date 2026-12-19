@@ -161,7 +161,9 @@ class BuiltinDisplayNameOwnerTests(unittest.TestCase):
     def test_app_py_has_no_hongguo_display_name_literal(self):
         text = (ROOT / "proxy" / "app.py").read_text(encoding="utf-8")
         self.assertEqual(text.count("红果短剧(Web容器)"), 0)
-        self.assertEqual(hg.HONGGUO_SOURCE_NAME, "红果短剧(Web容器)")
+        # custom：显示名去掉容器后缀；旧名保留为别名
+        self.assertEqual(hg.HONGGUO_SOURCE_NAME, "红果短剧")
+        self.assertIn("红果短剧(Web容器)", hg.LEGACY_SOURCE_NAMES)
         self.assertIn("_hg.HONGGUO_SOURCE_NAME", text)
 
     def test_store_accepts_alias_owner_for_display_prefix(self):
