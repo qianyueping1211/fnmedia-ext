@@ -143,3 +143,23 @@ class GenreFilterTests(unittest.IsolatedAsyncioTestCase):
                 app.CATALOG_LIB_GUIDS["tv"], clientmod.Client(kind="web"), "")
         self.assertEqual(seen.get("cat"), "国产剧")
         self.assertEqual([x["title"] for x in json.loads(r.body)["data"]["list"]], ["测试剧"])
+
+    def test_fine_categories_derives_from_classes_when_fine_meta_empty(self):
+        c = catmod.Catalog.__new__(catmod.Catalog)
+        c._lock = threading.RLock()
+        c._fine_meta = {}
+        c._fine_dead = set()
+        c._classes = {"wujin": [
+            {"type_id": "6", "type_name": "动作片", "cat": "movie"},
+            {"type_id": "13", "type_name": "国产剧", "cat": "tv"},
+        ]}
+        c._routes = {
+            c._scope_key(catmod.AGG_SCOPE, "动作片"): [
+                {"source_id": "wujin", "type_id": "6", "type_name": "动作片", "pagecount": 10}
+            ],
+            c._scope_key(catmod.AGG_SCOPE, "国产剧"): [
+                {"source_id": "wujin", "type_id": "13", "type_name": "国产剧", "pagecount": 10}
+            ],
+        }
+        fcs = c.fine_categories()
+        self.assertEqual([x["title"] for x in fcs], ["动作片", "国产剧"])

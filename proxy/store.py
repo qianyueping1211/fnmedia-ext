@@ -106,6 +106,35 @@ def _merge_partless_dates(rows: dict) -> None:
         src, dst = f"{day}:0", f"{day}:{next(iter(named))}"
         for ln, ep in rows.pop(src).items():
             rows[dst].setdefault(ln, ep)
+    # custom: 若某条线路写「20261021」（日期键），另一条写「第1集 20261021」（被识别成集号键），
+    # 当某 8 位日期在 rows 中只对应唯一日期键时，把同日期的重复非日期行并入该日期行。
+    day_keys: dict[str, list[str]] = {}
+    for key in rows:
+        m = _re.fullmatch(r"(?:season:\d+:)?date:(\d{8}):\d+", key)
+        if m:
+            day_keys.setdefault(m.group(1), []).append(key)
+    unique_day = {d: ks[0] for d, ks in day_keys.items() if len(ks) == 1}
+    if unique_day:
+        to_merge = []
+        for key, per in list(rows.items()):
+            if _re.fullmatch(r"(?:season:\d+:)?date:\d{8}:\d+", key):
+                continue
+            dates = set()
+            for ep in per.values():
+                dm = _re.search(r"(20\d{6})", str(ep.get("title") or ""))
+                if dm:
+                    dates.add(dm.group(1))
+                else:
+                    dates.clear()
+                    break
+            if len(dates) == 1:
+                d = next(iter(dates))
+                dst = unique_day.get(d)
+                if dst and dst != key and not (set(per) & set(rows[dst])):
+                    to_merge.append((key, dst))
+        for src, dst in to_merge:
+            for ln, ep in rows.pop(src).items():
+                rows[dst].setdefault(ln, ep)
 
 
 def is_variety(brief: dict) -> bool:

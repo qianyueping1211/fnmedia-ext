@@ -2078,9 +2078,43 @@ class Catalog:
             except Exception:  # noqa: BLE001
                 continue
 
+    def _ensure_fine_meta_from_classes_locked(self) -> None:
+        """custom: 若 _fine_meta 为空（如旧快照/重启未写盘），直接从已加载的 _classes + _routes 派生。"""
+        if self._fine_meta or not self._classes:
+            return
+        meta_map: dict[str, dict] = {}
+        for sid, classes in self._classes.items():
+            if (self._source_by_id(sid) or {}).get("adult"):
+                continue
+            for cl in classes or []:
+                ccat = cl.get("cat")
+                _is_eth = False
+                if ccat not in CATS:
+                    if ccat != "ethics" or not _ethics_on():
+                        continue
+                    ccat = "movie"
+                    _is_eth = True
+                fk = fine_key(cl.get("type_name"))
+                if not fk or fk in _FINE_PARENT_NAMES:
+                    continue
+                if not self._routes.get(self._scope_key(AGG_SCOPE, fk)):
+                    continue
+                m = meta_map.setdefault(fk, {"title": fk, "cat": ccat, "sources": set()})
+                m["sources"].add(sid)
+                if _is_eth:
+                    m["ethics"] = True
+        if meta_map:
+            self._fine_meta = {
+                k: {"title": v["title"], "cat": v["cat"],
+                    "sources": len(v["sources"]),
+                    **({"ethics": True} if v.get("ethics") else {})}
+                for k, v in meta_map.items()
+            }
+
     def fine_categories(self) -> list[dict]:
         """一级细分类目录（跨源归一）：key/title/粗类/源数/估算总量，按粗类序+总量降序。"""
         with self._lock:
+            self._ensure_fine_meta_from_classes_locked()
             out = []
             for fk, m in self._fine_meta.items():
                 if fk in self._fine_dead:
