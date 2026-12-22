@@ -26,7 +26,11 @@ import threading
 import time
 from pathlib import Path
 
+import logging
+
 import httpx
+
+_log = logging.getLogger(__name__)
 
 try:
     import config as _config
@@ -38,8 +42,12 @@ try:
 except Exception:  # pragma: no cover
     features = None
 
-REPO_SLUG = "yujian0815/fnmedia-ext"
+# custom: 安装包来自自定义分支自己的 Release（上游 + 本分支功能），而非原作者仓库。
+# 原作者仓库只用于提示「上游有新版本，需先迁移」，绝不从那里下载安装。
+REPO_SLUG = "qianyueping1211/fnmedia-ext"
 API_BASE = f"https://api.github.com/repos/{REPO_SLUG}/releases"
+UPSTREAM_SLUG = "yujian0815/fnmedia-ext"
+UPSTREAM_API = f"https://api.github.com/repos/{UPSTREAM_SLUG}/releases"
 # 检查结果缓存时长（秒）：避免频繁打 GitHub，也让管理页打开即时。
 CHECK_TTL = 30 * 60
 # 后台启动后首次检查延迟 + 周期间隔。
@@ -62,7 +70,11 @@ _STATE: dict = {
     "install_started": 0.0,
     "work_dir": "",
     "update_unit": "",
+    "started_at": 0.0,     # custom: 进入 installing 的时间（应用中心升级无 update_unit，用它判卡死）
 }
+
+# custom: 升级脚本正常 1 分钟内结束；超过此时间仍无结果视为中断，放开重试。
+INSTALL_STALE_SECONDS = 15 * 60
 
 _ROOT = Path(__file__).resolve().parent.parent
 _STATE_FILE = Path("/tmp/fnmedia-update/state.json")
@@ -140,7 +152,7 @@ def _persist() -> None:
     try:
         _ensure_base_dir()
         snap = {k: _STATE.get(k) for k in (
-            "last_check", "last_error", "info", "status", "progress",
+            "started_at", "last_check", "last_error", "info", "status", "progress",
             "installed_path", "updated_version", "finished_at",
             "apply_result_path", "install_started", "work_dir", "update_unit")}
         fd, tmp = tempfile.mkstemp(dir=str(_STATE_FILE.parent),
@@ -219,7 +231,8 @@ def _watchdog_timeout(snap: dict) -> tuple[str, str] | None:
     install_started/apply_result_path，此时不能返回 None 永久卡死，应以
     state.json 的 mtime 兜底计时。
     """
-    started = float(snap.get("install_started") or 0)
+    # custom：started_at（发起更新时刻）优先于 state.json 的 mtime 兜底
+    started = float(snap.get("install_started") or snap.get("started_at") or 0)
     if not started:
         started = _state_file_mtime()
     if not started:
@@ -235,6 +248,33 @@ def _watchdog_timeout(snap: dict) -> tuple[str, str] | None:
     else:
         err = "安装看门狗超时（脚本无结果且已退出）"
     return err, f"更新失败：{err}"
+
+def _reconcile_installing(snap: dict, now: float | None = None) -> bool:
+    """custom: 处理“安装中”但升级脚本没有写回结果的情况（就地修改 snap）。
+
+    - 当前运行版本已不低于目标版本（脚本被中断但代码已替换，或用户在应用中心手动安装）
+      → 视为完成；
+    - 超过 INSTALL_STALE_SECONDS 仍无结果 → 标记失败，允许重新发起更新。
+    返回是否修改。"""
+    if snap.get("status") != "installing":
+        return False
+    now = now if now is not None else time.time()
+    target = str(snap.get("updated_version") or "")
+    cur = current_version()
+    if target and _version_key(cur) >= _version_key(target):
+        snap.update(status="done", progress=f"已是 {cur}（安装已完成）",
+                    updated_version=cur, finished_at=now, last_error="")
+        return True
+    # 有 install_started 的（插件内热更新）交给上游看门狗（#156/#160）；这里只兜
+    # 应用中心升级这类没有脚本/瞬态单元的情况。
+    started = 0.0 if snap.get("install_started") else float(snap.get("started_at") or 0)
+    if started and now - started > INSTALL_STALE_SECONDS:
+        err = "升级脚本没有返回结果（可能被中断），请重新检查更新后再试"
+        snap.update(status="error", progress=f"更新失败：{err}", last_error=err,
+                    finished_at=now)
+        return True
+    return False
+
 
 def _restore() -> None:
     try:
@@ -263,21 +303,23 @@ def _restore() -> None:
                     # 看门狗：脚本无结果时校验瞬态单元是否仍活跃 + 是否超时，
                     # 避免 installing 永久卡死（脚本被杀 / systemd-run 失败）。
                     snap["progress"] = "正在应用更新，等待脚本结果确认…"
-                    ver = _restarted_into_target(snap)
-                    hit = None
-                    if not ver:
-                        hit = _watchdog_timeout(snap)
-                        if hit:
-                            # 旧版本状态可能缺少 install_started；超时后仍按版本判定。
-                            ver = _matched_release_version(snap)
-                    if ver:
-                        snap.update(status="done",
-                                    progress="安装完成，服务已重启并确认",
-                                    updated_version=snap.get("updated_version") or ver,
-                                    finished_at=time.time(), last_error="")
-                    elif hit:
-                        snap.update(status="error", last_error=hit[0],
-                                    progress=hit[1], finished_at=time.time())
+                    # custom：应用中心手动安装了目标或更新版本 → 直接完成；
+                    # 同时保留上游 _restarted_into_target 与看门狗兜底。
+                    if not _reconcile_installing(snap):
+                        ver = _restarted_into_target(snap)
+                        hit = None
+                        if not ver:
+                            hit = _watchdog_timeout(snap)
+                            if hit:
+                                ver = _matched_release_version(snap)
+                        if ver:
+                            snap.update(status="done",
+                                        progress="安装完成，服务已重启并确认",
+                                        updated_version=snap.get("updated_version") or ver,
+                                        finished_at=time.time(), last_error="")
+                        elif hit:
+                            snap.update(status="error", last_error=hit[0],
+                                        progress=hit[1], finished_at=time.time())
             _STATE.update(snap)
     except Exception:  # noqa: BLE001
         pass
@@ -394,12 +436,23 @@ def _version_key(tag: str) -> tuple:
     major = int(m.group(1)) if m else 0
     minor = int(m.group(2)) if m and m.group(2) is not None else 0
     patch = int(m.group(3)) if m and m.group(3) is not None else 0
+    # custom: 「-custom.N」是同一上游版本上的自定义修订号，排在最后一位比较：
+    # 1.4.1-beta.1 < 1.4.1-beta.1-custom.1 < 1.4.1-beta.1-custom.2 < 1.4.1-beta.2。
+    cm = re.search(r"[.\-+]custom[.\-]?(\d+)", t, re.I)
+    custom = int(cm.group(1)) if cm else 0
+    if cm:
+        t = t[:cm.start()]
     pre = re.search(r"(alpha|beta|rc)[.\-]?(\d*)", t, re.I)
     if pre:
         rank = {"alpha": 0, "beta": 1, "rc": 2}.get(pre.group(1).lower(), 1)
         num = int(pre.group(2)) if pre.group(2) else 0
-        return (major, minor, patch, 0, rank, num)
-    return (major, minor, patch, 1, 0, 0)
+        return (major, minor, patch, 0, rank, num, custom)
+    return (major, minor, patch, 1, 0, 0, custom)
+
+
+def _upstream_key(tag: str) -> tuple:
+    """去掉自定义修订号后的上游版本，用于判断上游是否出了新版。"""
+    return _version_key(tag)[:6]
 
 
 def _get_channel() -> str:
@@ -412,7 +465,7 @@ def _get_channel() -> str:
         return "stable"
 
 
-def _fetch_release_sync() -> dict | None:
+def _fetch_release_sync(api_base: str = "") -> dict | None:
     """拉取最新 Release（同步，固定在工作线程执行，绝不阻塞事件循环）。
 
     注意不能只用 /releases/latest：GitHub 的 latest 端点会跳过 prerelease，
@@ -431,7 +484,7 @@ def _fetch_release_sync() -> dict | None:
             if proxy:
                 kwargs["proxy"] = proxy
             with httpx.Client(**kwargs) as client:
-                r = client.get(f"{API_BASE}?per_page=20")
+                r = client.get(f"{api_base or API_BASE}?per_page=20")
                 if r.status_code != 200:
                     raise RuntimeError(f"GitHub 返回 {r.status_code}")
                 releases = r.json()
@@ -510,6 +563,17 @@ def check_sync(force: bool = False) -> dict:
         cur = current_version()
         info["current_version"] = cur
         info["update_available"] = is_newer(info["version"], cur)
+        # custom: 仅提示，不提供安装——上游新版需先迁移自定义分支再发布。
+        info["upstream_version"] = ""
+        info["upstream_newer"] = False
+        try:
+            up = _fetch_release_sync(UPSTREAM_API)
+            uv = (up or {}).get("tag_name", "").lstrip("vV")
+            if uv:
+                info["upstream_version"] = uv
+                info["upstream_newer"] = _upstream_key(uv) > _upstream_key(cur)
+        except Exception:  # noqa: BLE001
+            pass
         with _LOCK:
             _STATE.update(info=info, last_check=now, last_error="",
                           status="idle", progress="")
@@ -533,6 +597,12 @@ def _snapshot() -> dict:
     info = dict(_STATE["info"]) if _STATE["info"] else None
     # 只修正返回给页面的副本；需要持久化的调用方会显式 _reconcile_info。
     _reconcile_info(info, cur)
+    if info and info.get("version"):
+        # custom: 本机是尚未发布的测试包（比已发布的最新版还新）。
+        try:
+            info["ahead_of_release"] = _version_key(cur) > _version_key(info["version"])
+        except Exception:  # noqa: BLE001
+            info["ahead_of_release"] = False
     return {
         "code": 0,
         "current_version": cur,
@@ -578,22 +648,25 @@ def _view() -> dict:
                     changed = True
             else:
                 # issue #156：轮询期间同样要跑看门狗，否则脚本被杀后永久卡在 installing。
-                ver = _restarted_into_target(_STATE)
-                hit = None
-                if not ver:
-                    hit = _watchdog_timeout(_STATE)
-                    if hit:
-                        ver = _matched_release_version(_STATE)
-                if ver:
-                    _STATE.update(status="done",
-                                  progress="安装完成，服务已重启并确认",
-                                  updated_version=_STATE.get("updated_version") or ver,
-                                  finished_at=time.time(), last_error="")
+                if _reconcile_installing(_STATE):   # custom：见上
                     changed = True
-                elif hit:
-                    _STATE.update(status="error", last_error=hit[0],
-                                  progress=hit[1], finished_at=time.time())
-                    changed = True
+                if _STATE.get("status") == "installing":
+                    ver = _restarted_into_target(_STATE)
+                    hit = None
+                    if not ver:
+                        hit = _watchdog_timeout(_STATE)
+                        if hit:
+                            ver = _matched_release_version(_STATE)
+                    if ver:
+                        _STATE.update(status="done",
+                                      progress="安装完成，服务已重启并确认",
+                                      updated_version=_STATE.get("updated_version") or ver,
+                                      finished_at=time.time(), last_error="")
+                        changed = True
+                    elif hit:
+                        _STATE.update(status="error", last_error=hit[0],
+                                      progress=hit[1], finished_at=time.time())
+                        changed = True
         if changed:
             _persist()
         return _snapshot()
@@ -639,6 +712,11 @@ async def start_update() -> dict:
                     "data": _snapshot()}
         _STATE["status"] = "downloading"
         _STATE["progress"] = "正在下载安装包…"
+        # custom: 立即记下本次目标版本，避免“安装中”状态与上一次的目标版本混用
+        # （否则自动恢复会拿旧目标与当前版本比较，误报“已更新到旧版本”）。
+        _STATE["updated_version"] = info.get("version") or ""
+        _STATE["started_at"] = time.time()
+        _STATE["finished_at"] = 0.0
     _persist()
 
     asyncio.get_event_loop().run_in_executor(
@@ -731,6 +809,29 @@ def _live_root() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
+def ensure_exec_bits(root: Path | None = None) -> list[str]:
+    """custom: 启动自愈——给飞牛 cmd 脚本与 deploy/*.sh 补上可执行位。
+
+    应用中心靠执行 packaging/fpk/cmd/main 判断运行状态；该文件是 644 时返回
+    126 Permission denied，服务明明在跑却显示「启用」。返回修复过的文件名。
+    """
+    import stat
+    root = root or _live_root()
+    fixed = []
+    for pattern in ("packaging/fpk/cmd/*", "deploy/*.sh"):
+        for f in root.glob(pattern):
+            try:
+                if not f.is_file():
+                    continue
+                mode = f.stat().st_mode
+                if mode & 0o111 != 0o111:
+                    f.chmod(mode | 0o755)
+                    fixed.append(str(f.relative_to(root)))
+            except Exception:  # noqa: BLE001
+                continue
+    return fixed
+
+
 def _write_upgrade_script(pkg: Path, target_version: str, work: Path) -> Path:
     """生成独立热替换脚本。由 systemd-run 瞬态单元以 root 执行。
     所有路径经 shlex.quote；version 先过白名单；工作目录为私有随机目录。"""
@@ -775,10 +876,11 @@ TARARGS=()
 [ -d "$ROOT/proxy/assets/catvod" ] && TARARGS+=(proxy/assets/catvod)
 [ -d "$ROOT/proxy/assets/drpy" ] && TARARGS+=(proxy/assets/drpy)
 if [ "${{#TARARGS[@]}}" -gt 0 ]; then
-  tar --ignore-failed-read -czf "$BK" -C "$ROOT" "${{TARARGS[@]}}" || true
+  # custom: 海报本地缓存（可达数百 MB）不进备份；热替换不动 state/，原地保留即可。
+  tar --ignore-failed-read --exclude='state/poster_cache' -czf "$BK" -C "$ROOT" "${{TARARGS[@]}}" || true
 fi
 ( cd "$ROOT" 2>/dev/null && find proxy -name '*local.json' -type f 2>/dev/null \
-  | tar --ignore-failed-read -czf /tmp/fnmedia-update/localjson-backup.tar.gz -T - ) || true
+  | tar --ignore-failed-read -czf "$WORK/localjson-backup.tar.gz" -T - ) || true
 # 停服（supervise 自动还原官方 socket）
 systemctl stop fnmedia-ext.service || true
 sleep 2
@@ -804,6 +906,9 @@ fi
 # 恢复运行态（state / 本地资产 / local.json）
 [ -f "$BK" ] && tar xzf "$BK" -C "$ROOT" || true
 [ -f "$WORK/localjson-backup.tar.gz" ] && tar xzf "$WORK/localjson-backup.tar.gz" -C "$ROOT" || true
+# custom: 包内（git/zip）脚本可能丢失可执行位；飞牛应用中心直接执行 cmd/main
+# 查询状态，缺 x 位会返回 126，被误判为「未启动」（显示「启用」按钮）。
+chmod 755 "$ROOT"/packaging/fpk/cmd/* "$ROOT"/deploy/*.sh 2>/dev/null || true
 # 仅清理字节码缓存（不碰任何数据文件）
 find "$ROOT/proxy" -name '__pycache__' -type d -prune -exec rm -rf {{}} + 2>/dev/null || true
 echo "[upd] code replaced; installed VERSION=$(cat "$ROOT/VERSION" 2>/dev/null)"
@@ -865,6 +970,59 @@ def _launch_transient_updater(pkg: Path, target_version: str) -> dict:
     return meta
 
 
+def _try_appcenter_upgrade(pkg_path: Path, info: dict, ac=None) -> bool:
+    """交给飞牛应用中心升级。返回 True 表示已由应用中心处理（成功提交或明确失败）；
+    False 表示本机接口不可用，调用方回退热替换。"""
+    import appcenter
+    ac = ac or appcenter.AppCenter()
+    try:
+        target = appcenter.manifest_version(info.get("version") or "")
+        ac.available()
+        payload = ac.stage(pkg_path, target)
+    except (appcenter.Unavailable, ValueError) as exc:
+        _log.info("appcenter upgrade unavailable, fallback hot replace: %s", exc)
+        return False
+
+    def _progress(msg: str) -> None:
+        with _LOCK:
+            _STATE["progress"] = msg
+        _persist()
+
+    def _task(task_id: str) -> None:
+        with _LOCK:
+            _STATE["appcenter_task"] = task_id
+        _persist()
+
+    with _LOCK:
+        _STATE.update(status="installing", started_at=time.time(),
+                      updated_version=info.get("version") or "",
+                      progress="已交给飞牛应用中心升级（服务将短暂重启）…",
+                      installed_path=str(pkg_path), method="appcenter",
+                      apply_result_path="", install_started=0.0, update_unit="")
+    _persist()
+    try:
+        task_id = ac.submit(payload, _progress)
+        _task(task_id)
+        _progress("飞牛应用中心正在升级（服务将短暂重启）…")
+        # 升级会停掉本服务：通常本线程在这里随服务结束，重启后按版本号核对结果。
+        ac.wait(payload, task_id, _progress, _task)
+        _progress("飞牛应用中心升级完成，等待服务重启确认…")
+    except appcenter.Unavailable as exc:
+        # 提交前发现需要向导/无法确认安装卷：任务没有提交，回退热替换
+        _log.info("appcenter upgrade not submitted, fallback hot replace: %s", exc)
+        return False
+    except appcenter.AppCenterError as exc:
+        # 应用中心明确拒绝/失败：没有装任何东西，允许重新发起（不留禁止重试的标记）
+        with _LOCK:
+            _STATE.update(status="error", progress=f"更新失败：{exc}",
+                          last_error=str(exc), finished_at=time.time())
+        _persist()
+    except Exception as exc:  # noqa: BLE001
+        # 连不上应用中心、无法确认结果：保持“安装中”，由版本核对或超时（转失败）收尾
+        _log.info("appcenter upgrade outcome unknown: %r", exc)
+    return True
+
+
 def _blocking_install(info: dict, binp: str) -> None:
     tmp_dir = Path("/tmp/fnmedia-update")
     try:
@@ -892,10 +1050,24 @@ def _blocking_install(info: dict, binp: str) -> None:
         else:
             raise RuntimeError("Release 缺少 sha256 校验附件，已中止")
 
+        # 清掉上一次热替换留下的结果标记，避免把旧的 OK 当成本次结果。
+        try:
+            _APPLY_RESULT_FILE.unlink(missing_ok=True)
+        except Exception:  # noqa: BLE001
+            pass
+
+        # custom: 优先交给飞牛应用中心升级（应用中心显示的版本随之更新）；
+        # 本机没有可用接口时回退到下方的热替换。
+        if _try_appcenter_upgrade(pkg_path, info):
+            return
+
         with _LOCK:
             _STATE["status"] = "installing"
+            _STATE["started_at"] = time.time()
+            _STATE["updated_version"] = info.get("version") or ""
             _STATE["progress"] = "正在应用更新（服务将短暂重启）…"
             _STATE["installed_path"] = str(pkg_path)
+            _STATE["method"] = "hot"
         _persist()
 
         # 走自包含的瞬态系统单元完成热替换（systemd-run，独立于本服务的 cgroup，
