@@ -780,10 +780,46 @@ async def _fetch_category_page(client: httpx.AsyncClient, source: dict,
 
 
 
-# custom: 大类列表口径。latest = 全站最新按子分类过滤（含全部子分类）；
+# custom: 大类列表口径。latest2 = 全站最新按子分类过滤 + 优先活跃新源（不让停更旧源抢占前页）；
 # 旧快照没有此标记时大类列表作废重建。
-COARSE_MODE = "latest"
+COARSE_MODE = "latest2"
 COARSE_LATEST_PAGES = 3
+
+
+def _brief_year(b: dict) -> int:
+    try:
+        return int(str((b or {}).get("year") or "")[:4])
+    except ValueError:
+        return 0
+
+
+def _brief_score(b: dict) -> float:
+    for k in ("score", "vote_average", "rating"):
+        v = (b or {}).get(k)
+        if v not in (None, ""):
+            try:
+                f = float(v)
+                if f > 0:
+                    return f
+            except (TypeError, ValueError):
+                pass
+    return 0.0
+
+
+def sort_briefs_year_score(briefs: list[dict], is_hot=None) -> list[dict]:
+    """custom: 按年份从新到旧，同一年内热门在前、再按影片得分从高到低，其余保持原序。"""
+    keyed = []
+    for i, b in enumerate(briefs or []):
+        sc = 0.0
+        if is_hot is not None:
+            try:
+                v = is_hot(b)
+                sc = (1.0 if v is True else float(v or 0)) if v else 0.0
+            except Exception:  # noqa: BLE001
+                sc = 0.0
+        keyed.append((-_brief_year(b), -sc, -_brief_score(b), i, b))
+    keyed.sort(key=lambda x: x[:4])
+    return [x[4] for x in keyed]
 
 
 def _coarse_latest_on() -> bool:
@@ -2404,23 +2440,35 @@ class Catalog:
             pass
 
     async def get_filtered_window(self, cat: str, offset: int, limit: int, pred,
-                                  scope: str = AGG_SCOPE, max_scan: int = 1500
+                                  scope: str = AGG_SCOPE, max_scan: int = 1500,
+                                  max_wait: float = 6.0
                                   ) -> tuple[list[dict], bool]:
-        """custom: 按条件（如发行年份）筛选后的窗口；按需往后翻页直到凑够或扫完上限。
+        """custom: 按条件（如发行年份）筛选后的窗口；按需往后翻页直到凑够、扫完上限或到达时间预算。
 
-        返回 (窗口, 是否已到尽头)。只扫已去重的密集列表，最多 max_scan 条。
+        返回 (窗口, 是否已到尽头)。只扫已去重的密集列表，最多 max_scan 条、最多等待 max_wait 秒，
+        避免旧源占页时无限翻页把前端拖超时（骨架屏无返回）。
         """
         offset = max(0, int(offset))
         limit = max(1, min(int(limit), 100))
         sk = self._scope_key(scope, cat)
         want = offset + limit
+        deadline = time.monotonic() + max(0.5, float(max_wait))
         while True:
             dense = self._dense.setdefault(sk, [])
             matched = [b for b in dense[:max_scan] if pred(b)]
             if len(matched) >= want or len(dense) >= max_scan:
                 break
+            if time.monotonic() >= deadline:
+                break
             before = len(dense)
-            await self._extend_dense(scope, cat, min(max_scan, before + 100))
+            left = max(0.5, deadline - time.monotonic())
+            try:
+                await asyncio.wait_for(
+                    self._extend_dense(scope, cat, min(max_scan, before + 100)),
+                    timeout=left)
+            except asyncio.TimeoutError:
+                matched = [b for b in (self._dense.get(sk) or [])[:max_scan] if pred(b)]
+                break
             if len(self._dense.get(sk) or []) <= before:
                 return matched[offset:want], True
         exhausted = len(matched) < want
@@ -2874,8 +2922,8 @@ class Catalog:
 
     def promote_first(self, cat: str, is_hot, scope: str = AGG_SCOPE) -> int:
         """custom: 第一页时对已加载的密集列表稳定重排（之后翻页读同一份顺序，不丢不重）：
-        先按年份从新到旧，同一年内热门在前（按热度分从高到低），其余保持资源站顺序。
-        没有年份的条目排在有年份的之后。返回热门条目数。"""
+        先按年份从新到旧（如 2026 → 2025），同一年内热门在前、再按影片得分从高到低，
+        其余保持资源站顺序。没有年份的条目排在有年份的之后。返回热门条目数。"""
         with self._lock:
             sk = self._scope_key(scope, cat)
             dense = self._dense.get(sk) or []
@@ -2891,13 +2939,9 @@ class Catalog:
                 sc = (1.0 if v is True else float(v or 0)) if v else 0.0
                 if sc:
                     hot_n += 1
-                try:
-                    y = int(str(b.get("year") or "")[:4])
-                except ValueError:
-                    y = 0
-                keyed.append((-y, -sc, i, b))
-            keyed.sort(key=lambda x: x[:3])
-            new = [x[3] for x in keyed]
+                keyed.append((-_brief_year(b), -sc, -_brief_score(b), i, b))
+            keyed.sort(key=lambda x: x[:4])
+            new = [x[4] for x in keyed]
             if new != dense:
                 self._dense[sk] = new
             return hot_n
@@ -3411,6 +3455,12 @@ class Catalog:
         _page_fill = scope == AGG_SCOPE or any(
             bool((self._source_by_id(r.get("source_id")) or {}).get("drpy"))
             for r in routes)
+        # custom: 大类前 10 页聚合时，若某个停更旧源（整页最大年份早于去年）抢先返回，
+        # 不立刻取消其他源，先暂存为 stale_fallback，等待同波/下波活跃新源返回近两年新片；
+        # 若所有源都没有新片，再返回 stale_fallback 兜底，绝不让库变空。
+        _want_fresh = (scope == AGG_SCOPE and cat in CATS and page <= 10)
+        _fresh_year = time.localtime().tm_year - 1
+        _stale_fallback = None
         async with netutil.async_client(verify=False,
                                         timeout=HTTP_TIMEOUT) as client:
             for wave in (waves or [routes]):
@@ -3428,6 +3478,12 @@ class Catalog:
                         briefs = self._briefs_from_vods(
                             vods, source, route, scope, cat)
                         if briefs:
+                            if _want_fresh:
+                                max_y = max((_brief_year(b) for b in briefs), default=0)
+                                if max_y and max_y < _fresh_year:
+                                    if _stale_fallback is None:
+                                        _stale_fallback = briefs
+                                    continue
                             store.remember_merged(
                                 [b for b in briefs if b.get("lines")],
                                 preserve_lines=True)
@@ -3437,6 +3493,11 @@ class Catalog:
                         if not t.done():
                             t.cancel()
                     await asyncio.gather(*tasks, return_exceptions=True)
+        if _stale_fallback:
+            store.remember_merged(
+                [b for b in _stale_fallback if b.get("lines")],
+                preserve_lines=True)
+            return _stale_fallback
         # 两轮都跑完仍无一条返回内容（抛异常或空列表）→ 立刻隐藏该分类卡：
         # 用户点进去只会看到空白。判死 30 分钟后自动重新探一次（_fine_dead_active），
         # 源站恢复/路由重建即可自动复活，不会永久消失。

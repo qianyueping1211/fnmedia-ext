@@ -9768,9 +9768,11 @@ async def _item_list_impl(request: Request, body: dict, aguid, client, parent):
                 _film_off = max(offset, _BIG)
                 briefs = await catalog.get_window(ccat, _film_off, page_size)
         elif _dpred is not None and (_fine or _all or not catalog_fine_on(ccat)):
-            # custom: 发行年份筛选——在已去重列表里按年份筛，按需往后翻页凑满一页
+            # custom: 发行年份筛选——在已去重列表里按年份筛，按需往后翻页凑满一页（有界超时保护）
             briefs, _dexhausted = await catalog.get_filtered_window(
                 ccat, offset, page_size, lambda b: _dpred(b.get("year")))
+            if offset == 0 and hot_first_on() and briefs:
+                briefs = catalogmod.sort_briefs_year_score(briefs, _hot_score)
         else:
             _dpred = None
             briefs = await catalog.get_window(ccat, offset, page_size)

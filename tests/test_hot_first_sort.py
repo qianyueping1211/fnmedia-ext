@@ -164,6 +164,50 @@ class YearThenHotTests(unittest.TestCase):
         self.assertEqual([b["t"] for b in c._dense[sk]],
                          ["新热", "新冷", "老热", "老A", "百家讲坛", "无年份"])
 
+    def test_same_year_sorted_by_score_desc(self):
+        import threading
+        c = catmod.Catalog.__new__(catmod.Catalog)
+        c._lock = threading.RLock()
+        sk = c._scope_key(catmod.AGG_SCOPE, "movie")
+        c._dense = {sk: [
+            {"t": "2025高分", "year": "2025", "score": "8.9"},
+            {"t": "2026低分", "year": "2026", "score": "4.2"},
+            {"t": "2026高分", "year": "2026", "score": "8.5"},
+            {"t": "2026无分", "year": "2026", "score": "0"},
+            {"t": "2025低分", "year": "2025", "score": "5.1"},
+            {"t": "2026中分", "year": "2026", "score": "6.8"},
+        ]}
+        c.promote_first("movie", lambda b: 0)
+        self.assertEqual([b["t"] for b in c._dense[sk]],
+                         ["2026高分", "2026中分", "2026低分", "2026无分", "2025高分", "2025低分"])
+
+    def test_filtered_window_respects_max_wait(self):
+        import threading
+        c = catmod.Catalog.__new__(catmod.Catalog)
+        c._lock = threading.RLock()
+        sk = c._scope_key(catmod.AGG_SCOPE, "movie")
+        c._dense = {sk: [
+            {"t": "2026甲", "year": "2026", "score": "7.5"},
+            {"t": "2022旧", "year": "2022", "score": "5.0"},
+        ]}
+
+        async def slow_extend(scope, cat, target):
+            await asyncio.sleep(5)
+            return len(c._dense[sk])
+
+        c._extend_dense = slow_extend
+
+        async def run():
+            t0 = asyncio.get_running_loop().time()
+            got, exhausted = await c.get_filtered_window(
+                "movie", 0, 22, lambda b: b.get("year") == "2026", max_wait=0.5)
+            return got, exhausted, asyncio.get_running_loop().time() - t0
+
+        got, exhausted, dt = asyncio.run(run())
+        self.assertEqual([b["t"] for b in got], ["2026甲"])
+        self.assertTrue(exhausted)
+        self.assertLess(dt, 1.5)
+
 
 class CatalogAheadTests(unittest.IsolatedAsyncioTestCase):
     async def test_prefetch_next_window_single_flight(self):
