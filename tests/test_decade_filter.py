@@ -96,3 +96,50 @@ class CarryIntoListTests(unittest.IsolatedAsyncioTestCase):
             await app._item_list_impl(req, {"page_size": 20}, g, clientmod.Client(kind="web"), "")
         self.assertTrue(seen["pred"]({"year": "2015"}))
         self.assertFalse(seen["pred"]({"year": "2021"}))
+
+
+class GenreFilterTests(unittest.IsolatedAsyncioTestCase):
+    def test_tag_list_exposes_fine_categories_as_genres(self):
+        guid = app.CATALOG_LIB_GUIDS["tv"]
+        req = Request({"type": "http", "method": "GET", "path": "/v/api/v1/tag/list",
+                       "query_string": f"ancestor_guid={guid}&is_favorite=0".encode(),
+                       "headers": [], "app": app.app, "state": {}})
+        fcs = [
+            {"key": "韩剧", "title": "韩剧", "cat": "tv"},
+            {"key": "国产剧", "title": "国产剧", "cat": "tv"},
+            {"key": "动作片", "title": "动作片", "cat": "movie"},
+        ]
+        with patch.object(app.catalog, "fine_categories", return_value=fcs), \
+                patch.object(app.catalog, "is_ethics", return_value=False), \
+                patch.object(app.catalog, "hot_count", return_value=0):
+            r = asyncio.run(app.guard_native_tag_list(req))
+        d = json.loads(r.body)["data"]
+        self.assertEqual(d["genres"], ["国产剧", "韩剧"])
+
+    async def test_item_list_routes_selected_genre_to_fine_category(self):
+        import client as clientmod
+        seen = {}
+        fcs = [{"key": "国产剧", "title": "国产剧", "cat": "tv"}]
+
+        async def gw(cat, off, n):
+            seen["cat"] = cat
+            return [{"guid": "a" * 32, "title": "测试剧", "year": "2026"}]
+
+        req = Request({"type": "http", "method": "POST", "path": "/v/api/v1/item/list",
+                       "query_string": b"", "headers": [], "app": app.app, "state": {}})
+        with patch.object(app, "catalog_enabled", return_value=True), \
+                patch.object(app, "_viewer_can_open_lib", return_value=True), \
+                patch.object(app.catalog, "fine_categories", return_value=fcs), \
+                patch.object(app.catalog, "is_ethics", return_value=False), \
+                patch.object(app.catalog, "available", return_value=True), \
+                patch.object(app.catalog, "routes_stale", return_value=False), \
+                patch.object(app.catalog, "total", return_value=10), \
+                patch.object(app.catalog, "promote_first", return_value=0), \
+                patch.object(app.catalog, "get_window", side_effect=gw), \
+                patch.object(app, "_catalog_card", side_effect=lambda b, c: {"guid": b["guid"], "type": "TV", "title": b["title"]}), \
+                patch.object(app, "warm_catalog_briefs"):
+            r = await app._item_list_impl(
+                req, {"page_size": 20, "tags": {"genres": ["国产剧"]}},
+                app.CATALOG_LIB_GUIDS["tv"], clientmod.Client(kind="web"), "")
+        self.assertEqual(seen.get("cat"), "国产剧")
+        self.assertEqual([x["title"] for x in json.loads(r.body)["data"]["list"]], ["测试剧"])

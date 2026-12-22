@@ -6328,6 +6328,70 @@ def _mobile_batch_commit(request, cat: str, start: int, served: int) -> None:
         pass
 
 
+_GENRE_KEYS = ("genres", "genre")
+
+
+def _genre_fine_key(body: dict, coarse: str, request: Request | None = None) -> str | None:
+    """custom: 解析筛选面板选中的「类型」，映射到海量库对应的细分类 key。"""
+    if not isinstance(body, dict) or not coarse:
+        return None
+    tags = body.get("tags")
+    vals: list[str] = []
+    if isinstance(tags, dict):
+        for k in _GENRE_KEYS:
+            v = tags.get(k)
+            if isinstance(v, (list, tuple)):
+                vals += [str(x).strip() for x in v if x not in (None, "")]
+            elif v not in (None, ""):
+                vals += [x.strip() for x in str(v).split(",") if x.strip()]
+    for k in _GENRE_KEYS:
+        v = body.get(k)
+        if isinstance(v, (list, tuple)):
+            vals += [str(x).strip() for x in v if x not in (None, "")]
+        elif isinstance(v, str) and v.strip():
+            vals += [x.strip() for x in v.split(",") if x.strip()]
+    if not vals:
+        return None
+    can_ethics = vlibs.ethics_visible(fnusers.resolve(request)) if request is not None else False
+    fcs = [fc for fc in catalogmod.catalog.fine_categories() if fc.get("cat") == coarse]
+    for raw in vals:
+        for fc in fcs:
+            fk = fc.get("key") or ""
+            title = fc.get("title") or ""
+            if raw in (title, fk):
+                if catalog.is_ethics(fk) and not can_ethics:
+                    continue
+                if catalog.available(fk):
+                    return fk
+    return None
+
+
+def _virtual_genres(guid: str, request: Request | None = None) -> list[str]:
+    """custom: 为海量库大类的筛选面板提供「类型」选项（复用原有细分类列表）。"""
+    coarse = CATALOG_GUID_CAT.get(guid)
+    if not coarse:
+        return []
+    try:
+        can_ethics = vlibs.ethics_visible(fnusers.resolve(request)) if request is not None else False
+        fcs = [fc for fc in catalogmod.catalog.fine_categories()
+               if fc.get("cat") == coarse
+               and (can_ethics or not catalog.is_ethics(fc.get("key") or ""))]
+        if fcs and hot_first_on():
+            fcs = sorted(fcs, key=lambda fc: -catalog.hot_count(fc["key"], _is_hot_brief))
+        if fcs and coarse == "tv":
+            fcs = sorted(fcs, key=lambda fc: _tv_pin_rank(fc.get("title", "")))
+        seen = set()
+        out = []
+        for fc in fcs:
+            t = str(fc.get("title") or "").strip()
+            if t and t not in seen:
+                seen.add(t)
+                out.append(t)
+        return out
+    except Exception:  # noqa: BLE001
+        return []
+
+
 _DECADE_KEYS = ("decades", "decade", "years", "year")
 
 
@@ -9701,6 +9765,11 @@ async def _item_list_impl(request: Request, body: dict, aguid, client, parent):
         _all = True
     elif _fine:
         ccat = _fine
+    if ccat is not None and not _fine:
+        _gfk = _genre_fine_key(body, ccat, request)
+        if _gfk:
+            ccat = _gfk
+            _fine = _gfk
     if ccat is not None:
         mdb_name = (catalogmod.catalog.fine_title(ccat) if _fine
                     else catalogmod.catalog_title(ccat))
@@ -10819,9 +10888,11 @@ async def guard_native_tag_list(request: Request):
     # 分辨率/音视频规格等资源站没有的维度返回空，面板不显示无效选项。
     _anc = request.query_params.get("ancestor_guid", "") or parent
     if _is_virtual_dir_guid(_anc) or _is_virtual_dir_guid(parent):
+        _vguid = _anc or parent
         return JSONResponse({"code": 0, "msg": "", "data": {
-            "genres": [], "resolutions": [], "color_range": [], "audio_type": [],
-            "locate": [], "decades": _virtual_decades(_anc or parent),
+            "genres": _virtual_genres(_vguid, request),
+            "resolutions": [], "color_range": [], "audio_type": [],
+            "locate": [], "decades": _virtual_decades(_vguid),
             "recognition_status": []}})
     return await forward_upstream(request)
 
