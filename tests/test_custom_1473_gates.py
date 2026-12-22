@@ -51,6 +51,50 @@ class Custom1473GatesTests(unittest.TestCase):
             self.assertTrue(appmod._adaptive_web_race_on())
             self.assertTrue(appmod._upstream_poster_warm_on())
 
+    def test_admin_ui_no_duplicate_top_level_js_let_const(self):
+        import re
+        admin_py = Path(__file__).resolve().parents[1] / "proxy" / "admin_ui.py"
+        text = admin_py.read_text(encoding="utf-8")
+        seen = {}
+        dups = []
+        for lineno, line in enumerate(text.splitlines(), 1):
+            m = re.match(r"^(let|const)\s+(.+?);", line)
+            if not m:
+                continue
+            decl = m.group(2)
+            depth = 0
+            buf = []
+            in_str = None
+            esc = False
+            for ch in decl:
+                if in_str:
+                    if esc:
+                        esc = False
+                    elif ch == "\\":
+                        esc = True
+                    elif ch == in_str:
+                        in_str = None
+                    continue
+                if ch in ('"', "'", "`"):
+                    in_str = ch
+                    continue
+                if ch in "([{":
+                    depth += 1
+                    continue
+                if ch in ")]}":
+                    depth -= 1
+                    continue
+                if depth == 0:
+                    buf.append(ch)
+            for part in "".join(buf).split(","):
+                name = part.split("=")[0].strip()
+                if re.match(r"^[A-Za-z_$][A-Za-z0-9_$]*$", name):
+                    if name in seen:
+                        dups.append((name, seen[name], lineno))
+                    else:
+                        seen[name] = lineno
+        self.assertEqual(dups, [], f"Duplicate top-level JS let/const: {dups}")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2776,7 +2776,7 @@ function renderUpdate(r){
     actions.style.display="flex";btn.style.display="none";prog.style.display="none";
   }
 }
-let UPD_LAST_STATUS="",UPD_FAILS=0;
+let UPD_LAST_STATUS="";
 async function pollUpdate(){
   try{
     const r=await jget("/v/api/ext/update/status");
