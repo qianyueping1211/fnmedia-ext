@@ -6329,10 +6329,46 @@ def _mobile_batch_commit(request, cat: str, start: int, served: int) -> None:
 
 
 _GENRE_KEYS = ("genres", "genre")
+_CUSTOM_GENRE_ID_BASE = 900000
+_CUSTOM_GENRE_ID_SPAN = 90000
+
+
+def _custom_genre_id(name: str) -> int:
+    """custom: 为海量细分类名生成稳定的高段整型 ID（900000–989999），不与官方 TMDB ID 冲突。"""
+    import zlib
+    return _CUSTOM_GENRE_ID_BASE + (zlib.crc32(str(name).encode("utf-8")) % _CUSTOM_GENRE_ID_SPAN)
+
+
+def _custom_genre_entries(request: Request | None = None,
+                          coarse: str | None = None) -> list[tuple[int, str, str]]:
+    """custom: 返回 [(genre_id, title, fine_key), ...]。"""
+    can_ethics = vlibs.ethics_visible(fnusers.resolve(request)) if request is not None else False
+    fcs = [fc for fc in catalogmod.catalog.fine_categories()
+           if (coarse is None or fc.get("cat") == coarse)
+           and (can_ethics or not catalog.is_ethics(fc.get("key") or ""))]
+    if fcs and coarse and hot_first_on():
+        fcs = sorted(fcs, key=lambda fc: -catalog.hot_count(fc["key"], _is_hot_brief))
+    if fcs and coarse == "tv":
+        fcs = sorted(fcs, key=lambda fc: _tv_pin_rank(fc.get("title", "")))
+    seen_title: set[str] = set()
+    used_ids: set[int] = set()
+    out: list[tuple[int, str, str]] = []
+    for fc in fcs:
+        title = str(fc.get("title") or "").strip()
+        fk = str(fc.get("key") or "").strip()
+        if not title or not fk or title in seen_title:
+            continue
+        seen_title.add(title)
+        gid = _custom_genre_id(title)
+        while gid in used_ids:
+            gid += 1
+        used_ids.add(gid)
+        out.append((gid, title, fk))
+    return out
 
 
 def _genre_fine_key(body: dict, coarse: str, request: Request | None = None) -> str | None:
-    """custom: 解析筛选面板选中的「类型」，映射到海量库对应的细分类 key。"""
+    """custom: 解析筛选面板选中的「类型」（整型 ID 或中文名），映射到海量库对应的细分类 key。"""
     if not isinstance(body, dict) or not coarse:
         return None
     tags = body.get("tags")
@@ -6341,53 +6377,33 @@ def _genre_fine_key(body: dict, coarse: str, request: Request | None = None) -> 
         for k in _GENRE_KEYS:
             v = tags.get(k)
             if isinstance(v, (list, tuple)):
-                vals += [str(x).strip() for x in v if x not in (None, "")]
-            elif v not in (None, ""):
-                vals += [x.strip() for x in str(v).split(",") if x.strip()]
+                vals += [str(x).strip() for x in v if x not in (None, "", -1, "-1")]
+            elif v not in (None, "", -1, "-1"):
+                vals += [x.strip() for x in str(v).split(",") if x.strip() and x.strip() != "-1"]
     for k in _GENRE_KEYS:
         v = body.get(k)
         if isinstance(v, (list, tuple)):
-            vals += [str(x).strip() for x in v if x not in (None, "")]
-        elif isinstance(v, str) and v.strip():
-            vals += [x.strip() for x in v.split(",") if x.strip()]
+            vals += [str(x).strip() for x in v if x not in (None, "", -1, "-1")]
+        elif v not in (None, "", -1, "-1"):
+            vals += [x.strip() for x in str(v).split(",") if x.strip() and x.strip() != "-1"]
     if not vals:
         return None
-    can_ethics = vlibs.ethics_visible(fnusers.resolve(request)) if request is not None else False
-    fcs = [fc for fc in catalogmod.catalog.fine_categories() if fc.get("cat") == coarse]
+    entries = _custom_genre_entries(request, coarse=coarse)
     for raw in vals:
-        for fc in fcs:
-            fk = fc.get("key") or ""
-            title = fc.get("title") or ""
-            if raw in (title, fk):
-                if catalog.is_ethics(fk) and not can_ethics:
-                    continue
+        for gid, title, fk in entries:
+            if raw in (str(gid), title, fk):
                 if catalog.available(fk):
                     return fk
     return None
 
 
-def _virtual_genres(guid: str, request: Request | None = None) -> list[str]:
-    """custom: 为海量库大类的筛选面板提供「类型」选项（复用原有细分类列表）。"""
+def _virtual_genres(guid: str, request: Request | None = None) -> list[int]:
+    """custom: 为海量库大类的筛选面板提供「类型」整型 ID 列表（配合 /v/api/v1/tag/genres 字典渲染）。"""
     coarse = CATALOG_GUID_CAT.get(guid)
     if not coarse:
         return []
     try:
-        can_ethics = vlibs.ethics_visible(fnusers.resolve(request)) if request is not None else False
-        fcs = [fc for fc in catalogmod.catalog.fine_categories()
-               if fc.get("cat") == coarse
-               and (can_ethics or not catalog.is_ethics(fc.get("key") or ""))]
-        if fcs and hot_first_on():
-            fcs = sorted(fcs, key=lambda fc: -catalog.hot_count(fc["key"], _is_hot_brief))
-        if fcs and coarse == "tv":
-            fcs = sorted(fcs, key=lambda fc: _tv_pin_rank(fc.get("title", "")))
-        seen = set()
-        out = []
-        for fc in fcs:
-            t = str(fc.get("title") or "").strip()
-            if t and t not in seen:
-                seen.add(t)
-                out.append(t)
-        return out
+        return [gid for gid, _title, _fk in _custom_genre_entries(request, coarse=coarse)]
     except Exception:  # noqa: BLE001
         return []
 
@@ -10872,6 +10888,34 @@ async def resource_state(guid: str, request: Request):
     if not _viewer_can_open_lib(request,CHART_LIB_GUIDS.get(cat,'')):
         return JSONResponse({'code':-5,'data':None},status_code=403,headers={'Cache-Control':'no-store'})
     return JSONResponse({'code':0,'data':_chart_resource_status(guid)},headers={'Cache-Control':'no-store'})
+
+
+@app.get("/v/api/v1/tag/genres")
+async def custom_tag_genres(request: Request):
+    """custom: 透传官方类型字典，并追加海量库的全部自定义细分类 ID→名称映射，
+    使飞牛前端筛选面板的「类型」行能直接渲染并回传海量细分类。"""
+    resp = await forward_upstream(request)
+    try:
+        if getattr(resp, "status_code", 0) != 200:
+            return resp
+        payload = json.loads(resp.body)
+        if not isinstance(payload, dict) or payload.get("code") != 0:
+            return resp
+        data = payload.get("data")
+        if not isinstance(data, list):
+            return resp
+        existing_ids = {item.get("id") for item in data if isinstance(item, dict)}
+        added = False
+        for gid, title, _fk in _custom_genre_entries(request, coarse=None):
+            if gid not in existing_ids:
+                data.append({"id": gid, "value": title})
+                existing_ids.add(gid)
+                added = True
+        if added:
+            return JSONResponse(payload)
+    except Exception:  # noqa: BLE001
+        pass
+    return resp
 
 
 @app.get("/v/api/v1/tag/list")

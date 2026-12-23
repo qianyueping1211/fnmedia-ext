@@ -114,7 +114,25 @@ class GenreFilterTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(app.catalog, "hot_count", return_value=0):
             r = asyncio.run(app.guard_native_tag_list(req))
         d = json.loads(r.body)["data"]
-        self.assertEqual(d["genres"], ["国产剧", "韩剧"])
+        self.assertEqual(d["genres"], [app._custom_genre_id("国产剧"), app._custom_genre_id("韩剧")])
+
+    async def test_tag_genres_appends_custom_fine_categories(self):
+        from starlette.responses import JSONResponse as _JR
+        req = Request({"type": "http", "method": "GET", "path": "/v/api/v1/tag/genres",
+                       "query_string": b"lan=zh-CN", "headers": [], "app": app.app, "state": {}})
+        fcs = [{"key": "大陆综艺", "title": "大陆综艺", "cat": "variety"}]
+        base = _JR({"code": 0, "msg": "", "data": [{"id": 28, "value": "动作"}]})
+
+        async def fwd(_r):
+            return base
+
+        with patch.object(app, "forward_upstream", side_effect=fwd), \
+                patch.object(app.catalog, "fine_categories", return_value=fcs), \
+                patch.object(app.catalog, "is_ethics", return_value=False):
+            r = await app.custom_tag_genres(req)
+        items = json.loads(r.body)["data"]
+        self.assertIn({"id": 28, "value": "动作"}, items)
+        self.assertIn({"id": app._custom_genre_id("大陆综艺"), "value": "大陆综艺"}, items)
 
     async def test_item_list_routes_selected_genre_to_fine_category(self):
         import client as clientmod
@@ -139,7 +157,7 @@ class GenreFilterTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(app, "_catalog_card", side_effect=lambda b, c: {"guid": b["guid"], "type": "TV", "title": b["title"]}), \
                 patch.object(app, "warm_catalog_briefs"):
             r = await app._item_list_impl(
-                req, {"page_size": 20, "tags": {"genres": ["国产剧"]}},
+                req, {"page_size": 20, "tags": {"genres": app._custom_genre_id("国产剧")}},
                 app.CATALOG_LIB_GUIDS["tv"], clientmod.Client(kind="web"), "")
         self.assertEqual(seen.get("cat"), "国产剧")
         self.assertEqual([x["title"] for x in json.loads(r.body)["data"]["list"]], ["测试剧"])
