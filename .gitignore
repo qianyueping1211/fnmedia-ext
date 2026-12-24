@@ -82,3 +82,9 @@ dist/
 
 # 网盘功能内联第三方库(随pan私有)
 /proxy/_vendor/
+
+# custom branch
+/dist/
+
+# custom: 运行期 relay 临时文件（测试也会写入）
+/proxy/state/

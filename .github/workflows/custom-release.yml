@@ -1,0 +1,144 @@
+# custom: 自定义分支自动发布。custom/main 上 custom/REVISION 变化（或手动运行）时，
+# 用 GitHub 自己的 runner 打包 fpk 并创建 Release，插件内「版本更新」即可检测安装。
+# 发布通道由 custom/RELEASE_CHANNEL 决定：beta → 预发布（仅插件「测试版」通道可见），
+# stable → 正式版。测试通过后用 custom/PROMOTE 把预发布转正（见 custom-promote.yml）。
+name: Custom release
+
+on:
+  push:
+    branches: [custom/main]
+    paths: [custom/REVISION]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: custom-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.repository == 'qianyueping1211/fnmedia-ext'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Resolve version
+        id: v
+        run: |
+          set -euo pipefail
+          up="$(awk 'NR==1{print $1}' VERSION)"
+          rev="$(tr -d '[:space:]' < custom/REVISION)"
+          echo "up=${up}" >> "$GITHUB_OUTPUT"
+          echo "ver=${up}-custom.${rev}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${up}-custom.${rev}" >> "$GITHUB_OUTPUT"
+          ch="$(tr -d '[:space:]' < custom/RELEASE_CHANNEL 2>/dev/null || echo beta)"
+          [ "$ch" = "stable" ] || ch=beta
+          echo "channel=${ch}" >> "$GITHUB_OUTPUT"
+
+      - name: Skip if release exists
+        id: exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "${{ steps.v.outputs.tag }}" >/dev/null 2>&1; then
+            echo "skip=1" >> "$GITHUB_OUTPUT"; echo "Release 已存在，跳过"
+          else
+            echo "skip=0" >> "$GITHUB_OUTPUT"
+          fi
+
+      # 先校验签名 Secrets（首尾行、可解析、未过期、飞牛签发、私钥与证书配对），
+      # 不符合立即失败，避免打包后才发现内容不对。未配置时跳过（出未签名包）。
+      - name: Check signing secrets
+        if: steps.exists.outputs.skip == '0'
+        env:
+          FNPACK_SIGNING_KEY: ${{ secrets.FNPACK_SIGNING_KEY }}
+          FNPACK_SIGNING_CERT: ${{ secrets.FNPACK_SIGNING_CERT }}
+        run: |
+          if [ -z "${FNPACK_SIGNING_KEY}${FNPACK_SIGNING_CERT}" ]; then echo "未配置签名，跳过校验"; exit 0; fi
+          set -euo pipefail
+          fail(){ echo "::error::$1"; exit 1; }
+          d="$(mktemp -d)"; trap 'rm -rf "$d"' EXIT
+          ( umask 077
+            printf '%s\n' "${FNPACK_SIGNING_KEY:-}"  | tr -d '\r' | sed 's/[[:space:]]*$//' | grep -v '^$' > "$d/k" || true
+            printf '%s\n' "${FNPACK_SIGNING_CERT:-}" | tr -d '\r' | sed 's/[[:space:]]*$//' | grep -v '^$' > "$d/c" || true )
+          [ -s "$d/k" ] || fail "未配置 FNPACK_SIGNING_KEY"
+          [ -s "$d/c" ] || fail "未配置 FNPACK_SIGNING_CERT"
+          [ "$(head -n1 "$d/k")" = "-----BEGIN PRIVATE KEY-----" ] || fail "FNPACK_SIGNING_KEY 第一行必须是 -----BEGIN PRIVATE KEY-----"
+          [ "$(tail -n1 "$d/k")" = "-----END PRIVATE KEY-----" ]   || fail "FNPACK_SIGNING_KEY 最后一行必须是 -----END PRIVATE KEY-----"
+          [ "$(head -n1 "$d/c")" = "-----BEGIN CERTIFICATE-----" ] || fail "FNPACK_SIGNING_CERT 第一行必须是 -----BEGIN CERTIFICATE-----"
+          [ "$(tail -n1 "$d/c")" = "-----END CERTIFICATE-----" ]   || fail "FNPACK_SIGNING_CERT 最后一行必须是 -----END CERTIFICATE-----"
+          [ "$(grep -c -- '-----BEGIN' "$d/k")" = 1 ] || fail "FNPACK_SIGNING_KEY 只能包含一段私钥"
+          [ "$(grep -c -- '-----BEGIN' "$d/c")" = 1 ] || fail "FNPACK_SIGNING_CERT 只能包含一张证书"
+          openssl pkey -in "$d/k" -noout 2>/dev/null || fail "FNPACK_SIGNING_KEY 内容损坏，无法解析（是否少复制了字符？）"
+          openssl x509 -in "$d/c" -noout 2>/dev/null || fail "FNPACK_SIGNING_CERT 内容损坏，无法解析（是否少复制了字符？）"
+          openssl x509 -in "$d/c" -noout -checkend 0 >/dev/null || fail "证书已过期，请在开发者中心重新签发"
+          openssl x509 -in "$d/c" -noout -issuer | grep -q "fnOS App Center CA" || fail "证书不是飞牛开发者中心签发的"
+          [ "$(openssl pkey -in "$d/k" -pubout)" = "$(openssl x509 -in "$d/c" -noout -pubkey)" ] || fail "私钥与证书不配对"
+          echo "签名配置校验通过（有效期至 $(openssl x509 -in "$d/c" -noout -enddate | cut -d= -f2)）"
+
+      - name: Build fpk
+        if: steps.exists.outputs.skip == '0'
+        env:
+          # 飞牛开发者签名（仓库 Settings → Secrets → Actions）。未配置时出未签名包。
+          FNPACK_SIGNING_KEY: ${{ secrets.FNPACK_SIGNING_KEY }}
+          FNPACK_SIGNING_CERT: ${{ secrets.FNPACK_SIGNING_CERT }}
+        run: |
+          set -euo pipefail
+          if [ -n "${FNPACK_SIGNING_KEY}" ] && [ -n "${FNPACK_SIGNING_CERT}" ]; then
+            sha256sum -c custom/tools/fnpack.sha256
+            FNP=custom/tools/fnpack
+            chmod +x "$FNP"
+            d="$(mktemp -d)"; trap 'rm -rf "$d"' EXIT
+            ( umask 077; printf '%s\n' "$FNPACK_SIGNING_KEY" > "$d/developer.key"
+              printf '%s\n' "$FNPACK_SIGNING_CERT" > "$d/developer.crt" )
+            python custom/build_local_fpk.py --out dist --fnpack "$FNP" \
+              --key "$d/developer.key" --cert "$d/developer.crt"
+            echo "签名包已生成"
+          else
+            python custom/build_local_fpk.py --out dist
+            echo "未配置签名密钥：生成未签名包"
+          fi
+
+      - name: Release notes
+        if: steps.exists.outputs.skip == '0'
+        run: |
+          set -euo pipefail
+          prev="$(git tag -l 'v*-custom.*' --sort=-v:refname | head -n1 || true)"
+          {
+            if [ "${{ steps.v.outputs.channel }}" = "beta" ]; then
+              echo "测试版（预发布）：仅插件「版本更新」选择「测试版」通道时可见；测试通过后转为正式版。"
+              echo
+            fi
+            echo "自定义版本：上游 v${{ steps.v.outputs.up }} + 本分支功能。"
+            echo
+            echo "本次提交："
+            if [ -n "$prev" ]; then git log --format='- %s' "${prev}..HEAD" -- . ':!custom/REVISION'
+            else git log --format='- %s' "v${{ steps.v.outputs.up }}..HEAD" 2>/dev/null || git log -20 --format='- %s'; fi
+            echo
+            echo "源码分支：https://github.com/${{ github.repository }}/tree/custom/main"
+          } > dist/release-notes.md
+          cat dist/release-notes.md
+
+      - name: Publish
+        if: steps.exists.outputs.skip == '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          f="dist/fnmedia-ext-${{ steps.v.outputs.ver }}.fpk"
+          if [ "${{ steps.v.outputs.channel }}" = "stable" ]; then
+            flags=(--latest); title="${{ steps.v.outputs.tag }}"
+          else
+            flags=(--prerelease --latest=false); title="${{ steps.v.outputs.tag }}（测试版）"
+          fi
+          gh release create "${{ steps.v.outputs.tag }}" "$f" "$f.sha256" \
+            --target "${GITHUB_SHA}" --title "$title" \
+            --notes-file dist/release-notes.md "${flags[@]}"

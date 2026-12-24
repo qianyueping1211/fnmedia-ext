@@ -30,6 +30,7 @@
 from __future__ import annotations
 
 import re
+from displaytext import plain
 
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -143,6 +144,20 @@ def jump_list_for(client: Client):
 
 # --------------------------------------------------------------- 出口规整
 
+_overview_provider = None
+
+
+def set_overview_provider(provider):
+    global _overview_provider
+    _overview_provider = provider
+
+
+def _description(row):
+    if not isinstance(row,dict) or 'overview' not in row:return row
+    preferred = _overview_provider(row) if _overview_provider else ''
+    value = plain(preferred or row.get('overview'))
+    return dict(row,overview=value) if value != row.get('overview') else row
+
 # TV(Flutter) 列表模型真实接受的本地库卡片字段集合（白名单）。
 # 多余字段（如 can_play/genres/poster_width/poster_height 等）或取值形态不符，
 # 都可能导致整页 fromJson 失败。任何来源的列表卡片（榜单/海量/独立库/加固专区/搜索）
@@ -215,13 +230,9 @@ def normalize_card(row: dict, client: Client) -> dict:
     """
     if not isinstance(row, dict):
         return row
+    row = _description(row)
     if getattr(client, "is_mobile", False):
-        # 1.4.88 最后对照：手机端卡片整体回退 1.4.74 宽松形态（Jan 确认
-        # 当时能用）。1.4.74 手机端不做白名单裁剪/枚举/日期规整，字段
-        # 集合与类型原样下发；唯一与当前构造器的差异是 vote_average
-        # 当时为字符串（1.4.76 改 float），故仅把评分回字符串，其余
-        # genres/status/release_date 等一律按 1.4.74 原样。TV 严格
-        # 规整与 Web float 均不变。
+        # 1.4.88：手机端卡片不做白名单裁剪/枚举/日期规整，仅把评分回字符串（修复移动端空白）。
         if "vote_average" not in row:
             return row
         out = dict(row)
@@ -264,8 +275,8 @@ def normalize_card(row: dict, client: Client) -> dict:
 
 
 def normalize_cards(rows, client: Client):
-    """批量规整列表卡片；Web/未知端零拷贝原样返回，手机端仅评分回字符串。"""
-    if not rows or not (client.strict_card or getattr(client, "is_mobile", False)):
+    """批量规整列表卡片，所有端统一简介显示，手机端评分回字符串。"""
+    if not rows:
         return rows
     return [normalize_card(r, client) for r in rows]
 
@@ -281,16 +292,16 @@ def normalize_detail(obj, client: Client):
     才能进入播放页，故这里【绝不裁剪字段】，只把 TV 严格端会解析失败的形态归一：
       * 年份/日期/空值 -> 合法 yyyy-MM-dd 或空串，状态与列表枚举一致。
       * 递归处理内嵌的 item / Episode / Season 对象与列表。
-    Web 原样返回；原生端（iOS/Android/TV/鸿蒙）只归一日期/status/vote/genres。
+    所有端清理简介；手机端仅 vote_average 回字符串；TV 严格端归一日期/status/vote/genres。
     返回新对象，不修改入参。
     """
     if not isinstance(obj, dict):
         return obj
     if getattr(client, "is_mobile", False):
-        # 1.4.88：手机端详情同列表卡回退 1.4.74 形态——不规整日期/
-        # status/genres，仅 vote_average 回字符串（递归内嵌对象）。
+        # 1.4.88：手机端详情同列表卡回退 1.4.74 形态——仅 vote_average 回字符串，同时清理简介。
         def _vote_only(o):
             if isinstance(o, dict):
+                o = _description(o)
                 return {k: (_strict_vote(v) if k == "vote_average"
                             else _vote_only(v)) for k, v in o.items()}
             if isinstance(o, list):
@@ -298,15 +309,17 @@ def normalize_detail(obj, client: Client):
             return o
         return _vote_only(obj)
     if not client.strict_card:
-        return obj
+        return _description(obj)
 
     def _norm(o):
         if isinstance(o, dict):
+            original = o
+            o = _description(o)
             x = {}
             for k, v in o.items():
-                if k in _DATE_KEYS:
+                if client.strict_card and k in _DATE_KEYS:
                     x[k] = _strict_date(v)
-                elif k == "status":
+                elif client.strict_card and k == "status":
                     x[k] = "1"
                 elif k == "vote_average":
                     x[k] = _strict_vote(v)
@@ -314,7 +327,7 @@ def normalize_detail(obj, client: Client):
                     x[k] = _strict_genres(v)
                 else:
                     x[k] = _norm(v)
-            return x
+            return original if not client.strict_card and x == original else x
         if isinstance(o, list):
             return [_norm(v) for v in o]
         return o
