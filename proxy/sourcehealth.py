@@ -23,20 +23,13 @@ _STATE_PATH = os.path.join(_STATE_ROOT, "source_health.json")
 _LOCK = threading.RLock()
 
 # 连续失败达到阈值进入“死亡冷却”：该窗口内该源降权/可被跳过。
-# 2026-12-22 用户授权排序阈值调优（模拟选型见 fnmedia-bench/threshold_sim.py：
-# 快/中/慢/极慢/降级/死/抖动七类原型、20s 打点、6h）：
-# - 旧 slow=12s 让中位 4s 的慢源永远不判慢（检出率 0.3%），墙序 top4 坏线
-#   占比 1.9%；slow=4s 后慢源 4 次打点即判慢，top4 坏线占比降到 0.7%。
-# - dead 5→3、min 6→4、deg 0.6→0.5：死源检出 5→3 次打点、55% 失败率
-#   降级源检出 8→5 次；抖动源误熔断时间占比 1.5%→2.4%（冷却同时
-#   180→120s 抵消一部分），快源误判仍为 0。EWMA 方案实测更差，未采用。
-# 全部阈值可经 configure() 热调（app 从 config 注入）；LEGACY 为旧值，
-# config ranking_thresholds_preset="legacy" 一键回滚。
 DEAD_FAILS = 3
 DEAD_COOLDOWN = 2 * 60           # 判死后冷却 2 分钟，之后给一次试探
 DEGRADED_FAIL_RATE = 0.5         # 样本足够时，失败率高于此判差
 MIN_SAMPLES = 4                  # 低于此样本不做失败率判级，避免偶发误杀
 SLOW_LATENCY = 4.0               # 平均延迟超过此秒视为慢源
+# custom: “根本连不上”（DNS 失败/拒绝连接/连接超时）连续 2 次即熔断。
+HARD_DEAD_FAILS = 2
 _MAX_KEYS = 2000
 
 LEGACY = {"dead_fails": 5, "dead_cooldown": 3 * 60, "min_samples": 6,
@@ -146,7 +139,7 @@ def source_key_of(line: str | None, picked: dict | None = None) -> str:
     return line or ""
 
 
-def record(key: str, ok: bool, latency: float = 0.0) -> None:
+def record(key: str, ok: bool, latency: float = 0.0, hard: bool = False) -> None:
     key = (key or "").strip()
     if not key:
         return
@@ -170,12 +163,14 @@ def record(key: str, ok: bool, latency: float = 0.0) -> None:
         if ok:
             s["ok"] += 1
             s["fails"] = 0
+            s["hard"] = 0
             s["last_ok"] = now
             s["dead_until"] = 0.0
         else:
             s["fails"] = int(s.get("fails", 0)) + 1
             s["last_fail"] = now
-            if s["fails"] >= DEAD_FAILS:
+            s["hard"] = (int(s.get("hard", 0)) + 1) if hard else 0
+            if s["fails"] >= DEAD_FAILS or s["hard"] >= HARD_DEAD_FAILS:
                 s["dead_until"] = now + DEAD_COOLDOWN
 
 

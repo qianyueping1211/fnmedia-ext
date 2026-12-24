@@ -718,31 +718,136 @@ async def _tvbox_fill_details(source: dict, vods: list, limit: int) -> None:
                 v[k] = det[k]
 
 
+def _cms_root(api: str) -> str:
+    """custom：自定义取页用的 CMS 根地址——XML 源保留原接口，JSON 源去掉 /at/json，
+    并保留接口自带的查询参数（与上游 _cms_listing_url 同口径）。"""
+    base, sep, query = (api or "").partition("?")
+    if "/at/xml" not in base.lower():
+        base = base.split("/at/json")[0]
+    return base + sep + query
+
+
 async def _fetch_class_list(client: httpx.AsyncClient, source: dict) -> list[dict]:
     if _is_tvbox_source(source):
         return await _tvbox_classes(source)
-    data = await providers.cms_feed(client, _cms_listing_url(source), {"ac": "list"}, HTTP_TIMEOUT)
-    classes = (data or {}).get("class")
-    return classes if isinstance(classes, list) else []
+    base = _cms_root(source["api"])
+    # 上游 1.4.32：走 providers.cms_text，GET 被 WAF 拦（403）时自动改 POST 表单；
+    # 兼容 JSON / XML / 其他 CMS 的分类表结构。
+    text = await providers.cms_text(client, base, {"ac": "list"}, timeout=HTTP_TIMEOUT)
+    if not text:
+        raise RuntimeError("class list unavailable")
+    j = _cms_payload(text)
+    cls = j.get("class") if isinstance(j, dict) else None
+    if isinstance(cls, list) and cls:
+        return cls
+    if isinstance(j, dict):
+        cls = cmscompat.find_classes(j)
+        if cls:
+            return cls
+    return _parse_xml_class_list(text)
 
 
 async def _fetch_category_page(client: httpx.AsyncClient, source: dict,
                                type_id, page: int,
                                timeout: float = HTTP_TIMEOUT,
                                fill: bool = True) -> tuple[list, int]:
-    """Fetch a lightweight list page and its advertised page count.
+    """返回 (本页 vod 列表, 该分类总页数)。
 
-    ``fill`` 保留按页补详情的调用语义：详情补全由 ``_load_page`` 在合并去重
-    后按需执行，这里只取列表。参数必须接受，否则调用方传 ``fill=False``
-    会 TypeError；异常被 ``fetch_one`` 吞掉后所有分类页都会变空。
-    """
-    _ = fill
+    fill=False（上游 1.4.6 _load_page 对单源独立库传入）：不为缺播放地址的条目补详情。
+    注意：上游 1.4.6 调用处带 fill 参数而函数本身没有，导致每次取页都 TypeError、
+    海量库全空；这里补上该参数。"""
     if _is_tvbox_source(source):
         return await _tvbox_page(source, type_id, page, timeout)
-    data = await providers.cms_feed(
-        client, _cms_listing_url(source), {"ac": "detail", "t": type_id, "pg": page}, timeout)
-    return (data.get("list") or [], int(data.get("pagecount") or 0)) if data else ([], 0)
+    base = _cms_root(source["api"])
+    # 注意：分类深翻不能带 h 参数（部分源加 h 后返回空/pagecount=0）。
+    # 上游 1.4.32：ac 由 providers.cms_list 自适应（V8/魔改 detail、CMS10 videolist），
+    # XML 源从 <list pagecount> 属性还原总页数。
+    j = await providers.cms_list(client, base, {"t": type_id, "pg": page},
+                                 timeout=timeout)
+    if not isinstance(j, dict):
+        # 与旧实现（raise_for_status / 非法响应）一致：请求失败抛异常，由调用方按
+        # 抖动处理，绝不当成“该分类已到末页”。
+        raise RuntimeError("category page unavailable")
+    if j.get("code") not in (1, "1", None) and not isinstance(j.get("list"), list):
+        return [], 0
+    vods = [v for v in (j.get("list") or []) if isinstance(v, dict)]
+    if fill and vods and not any(str(v.get("vod_play_url") or "").strip() for v in vods):
+        try:
+            await providers.fill_play_details(client, base, vods, timeout=timeout)
+        except Exception:
+            pass
+    return vods, int(j.get("pagecount") or 0)
 
+
+
+# custom: 大类列表口径。latest2 = 全站最新按子分类过滤 + 优先活跃新源（不让停更旧源抢占前页）；
+# 旧快照没有此标记时大类列表作废重建。
+COARSE_MODE = "latest2"
+COARSE_LATEST_PAGES = 3
+
+
+def _brief_year(b: dict) -> int:
+    try:
+        return int(str((b or {}).get("year") or "")[:4])
+    except ValueError:
+        return 0
+
+
+def _brief_score(b: dict) -> float:
+    for k in ("score", "vote_average", "rating"):
+        v = (b or {}).get(k)
+        if v not in (None, ""):
+            try:
+                f = float(v)
+                if f > 0:
+                    return f
+            except (TypeError, ValueError):
+                pass
+    return 0.0
+
+
+def sort_briefs_year_score(briefs: list[dict], is_hot=None) -> list[dict]:
+    """custom: 按年份从新到旧，同一年内热门在前、再按影片得分从高到低，其余保持原序。"""
+    keyed = []
+    for i, b in enumerate(briefs or []):
+        sc = 0.0
+        if is_hot is not None:
+            try:
+                v = is_hot(b)
+                sc = (1.0 if v is True else float(v or 0)) if v else 0.0
+            except Exception:  # noqa: BLE001
+                sc = 0.0
+        keyed.append((-_brief_year(b), -sc, -_brief_score(b), i, b))
+    keyed.sort(key=lambda x: x[:4])
+    return [x[4] for x in keyed]
+
+
+def _coarse_latest_on() -> bool:
+    try:
+        from config import config as _cfg
+        return bool(_cfg.get().get("catalog_coarse_latest", True))
+    except Exception:  # noqa: BLE001
+        return True
+
+
+CATALOG_LOOKAHEAD_WINDOWS = 1   # custom：上游 1.4.12+ 为 4 窗
+
+
+def _coarse_agg_keys(cat_obj) -> set:
+    return {cat_obj._scope_key(AGG_SCOPE, c) for c in CATS}
+
+
+def _dup_key(b: dict) -> str:
+    """custom：跨源同名去重键（规范化片名 + 年份）。海量聚合每页取自最快的源，
+    不同页常来自不同源，同一部片会以不同 guid 重复出现（如「已完结」「完结」两张卡）。"""
+    try:
+        from hot import norm_title
+        t = norm_title(str(b.get("title") or ""))
+    except Exception:  # noqa: BLE001
+        return ""
+    if not t:
+        return ""
+    return "t\x00" + t + "\x00" + str(b.get("year") or "")
 
 class Catalog:
     def __init__(self):
@@ -784,6 +889,7 @@ class Catalog:
         self._page_bg: set[tuple] = set()
         # "scope:cat" -> 去重缓冲（资源站分页会重复个别 vod）
         self._seen_guids: dict[str, set[str]] = {}
+        self._seen_titles: dict[str, set[str]] = {}   # custom: 跨源同名去重键
         self._dense: dict[str, list[dict]] = {}
         self._scanned_page: dict[str, int] = {}
         self._dense_count: dict[str, int] = {}
@@ -816,12 +922,14 @@ class Catalog:
         self._identity: "OrderedDict[str, dict]" = OrderedDict()
         self._identity_dirty = False
         self._identity_saved = 0.0
-        # 首屏快照落盘节流时间戳；缺省必须在 __init__ 初始化，否则全新
-        # 安装/升级后第一次 _save_pages_state 会 AttributeError 丢快照。
+        # custom: 上游 1.4.6 只在 reset() 里初始化，首屏快照落盘每次 AttributeError
         self._pages_saved = 0.0
         # dense 快照落盘单飞：几十个分类同时补首屏时，避免每次补页都
         # 在主线程序列化/写 60MB+ 快照，把事件循环卡成数秒。
         self._dense_save_busy = False
+        self._bg_refreshing: set = set()
+        # custom: 上游 1.4.6 用到但未初始化（独立库交错流落盘的非阻塞锁）
+        self._stream_save_lock = threading.Lock()
         # 线路墙首屏原始快照（stream/list 复用，避免重复深翻）
         self._stream_raws: dict | None = None
         # 快照加载必须在全部缓冲字典初始化之后：此前放在 __init__ 前段，
@@ -922,6 +1030,7 @@ class Catalog:
             pages = raw.get("pages") or {}
             if not isinstance(pages, dict) or not updated:
                 return
+            _stale_coarse = raw.get("coarse_mode") != COARSE_MODE
             age = max(0.0, time.time() - updated)
             ttl = max(float(PAGE_TTL), float(PAGES_SNAP_TTL) - age)
             budget = self._page_budget()
@@ -936,6 +1045,8 @@ class Catalog:
                         continue
                     scope, cat = self._split_scope_cat(sk)
                     if not scope or not cat:
+                        continue
+                    if _stale_coarse and scope == AGG_SCOPE and cat in CATS:
                         continue
                     briefs = [dict(b) for b in rows
                               if isinstance(b, dict) and b.get("guid")]
@@ -987,7 +1098,8 @@ class Catalog:
         try:
             _state_file(PAGES_STATE).parent.mkdir(parents=True, exist_ok=True)
             tmp = _state_file(PAGES_STATE).with_suffix(".tmp")
-            tmp.write_text(json.dumps({"updated": time.time(), "pages": pages},
+            tmp.write_text(json.dumps({"updated": time.time(), "pages": pages,
+                                       "coarse_mode": COARSE_MODE},
                                       ensure_ascii=False, separators=(",", ":")),
                            encoding="utf-8")
             tmp.replace(_state_file(PAGES_STATE))
@@ -1076,6 +1188,7 @@ class Catalog:
             self._page_cache.clear()
             self._inflight.clear()
             self._seen_guids.clear()
+            self._seen_titles.clear()
             self._dense.clear()
             self._dense_bytes.clear()
             self._dense_total = 0
@@ -1121,6 +1234,7 @@ class Catalog:
         self._dense_lru.pop(sk, None)
         self._dense_count.pop(sk, None)
         self._seen_guids.pop(sk, None)
+        getattr(self, "_seen_titles", {}).pop(sk, None)
         self._scanned_page.pop(sk, None)
         self._dense_done.discard(sk)
         self._dense_stall.pop(sk, None)
@@ -1466,11 +1580,13 @@ class Catalog:
                     continue  # 扩展授权源只进独立库，绝不进聚合细分类
                 for cl in classes:
                     ccat = cl.get("cat")
+                    _is_eth = False
                     if ccat not in CATS:
                         # 伦理片仅在管理台开关打开时进一级目录（归电影大类展示）。
                         if ccat != "ethics" or not _ethics_on():
                             continue
                         ccat = "movie"
+                        _is_eth = True
                     fk = fine_key(cl.get("type_name"))
                     # 父级大类名（电影/连续剧/综艺/动漫）不是子分类，跳过，
                     # 否则库内会出现「电影」套「电影」的自指目录卡。
@@ -1480,6 +1596,8 @@ class Catalog:
                         fk, {"title": cl["type_name"], "cat": ccat,
                              "sources": set()})
                     meta["sources"].add(sid)
+                    if _is_eth:
+                        meta["ethics"] = True
                     rs = fine.setdefault(fk, [])
                     tid = str(cl["type_id"])
                     if any(r["source_id"] == sid and str(r["type_id"]) == tid
@@ -1519,7 +1637,7 @@ class Catalog:
                 # 清理已不再需要的作用域缓冲
                 valid_keys = set(new_routes.keys())
                 self._routes = new_routes
-                for d in (self._seen_guids, self._dense, self._scanned_page):
+                for d in (self._seen_guids, self._seen_titles, self._dense, self._scanned_page):
                     for k in list(d.keys()):
                         if k not in valid_keys:
                             d.pop(k, None)
@@ -1648,6 +1766,36 @@ class Catalog:
                 return
             self._classes[sid] = norm
             self._classes_sa[sid] = sa
+
+    async def _fetch_latest_for_cat(self, client, source: dict, cat: str, page: int,
+                                    timeout: float, fill: bool = True) -> list | None:
+        """custom: 大类第 page 页 = 全站最新列表第 (page-1)*K+1..page*K 页里属于该
+        大类任一子分类的条目。返回 None 表示该源不支持（无分类表/条目无 type_id），
+        调用方回退到原「单叶子」取页。"""
+        with self._lock:
+            ids = {str(cl.get("type_id")) for cl in (self._classes.get(source["id"]) or [])
+                   if cl.get("cat") == cat}
+        if not ids:
+            return None
+        base = _cms_root(source["api"])
+        raw_pages = [(page - 1) * COARSE_LATEST_PAGES + i + 1
+                     for i in range(COARSE_LATEST_PAGES)]
+        res = await asyncio.gather(*[providers.cms_list(client, base, {"pg": rp},
+                                                        timeout=timeout)
+                                     for rp in raw_pages], return_exceptions=True)
+        vods_all = []
+        for j in res:
+            if isinstance(j, dict):
+                vods_all += [v for v in (j.get("list") or []) if isinstance(v, dict)]
+        if not vods_all or not any(v.get("type_id") not in (None, "") for v in vods_all):
+            return None
+        vods = [v for v in vods_all if str(v.get("type_id")) in ids]
+        if fill and vods and not any(str(v.get("vod_play_url") or "").strip() for v in vods):
+            try:
+                await providers.fill_play_details(client, base, vods, timeout=timeout)
+            except Exception:
+                pass
+        return vods
 
     def _source_by_id(self, sid: str) -> dict | None:
         try:
@@ -1930,9 +2078,43 @@ class Catalog:
             except Exception:  # noqa: BLE001
                 continue
 
+    def _ensure_fine_meta_from_classes_locked(self) -> None:
+        """custom: 若 _fine_meta 为空（如旧快照/重启未写盘），直接从已加载的 _classes + _routes 派生。"""
+        if self._fine_meta or not self._classes:
+            return
+        meta_map: dict[str, dict] = {}
+        for sid, classes in self._classes.items():
+            if (self._source_by_id(sid) or {}).get("adult"):
+                continue
+            for cl in classes or []:
+                ccat = cl.get("cat")
+                _is_eth = False
+                if ccat not in CATS:
+                    if ccat != "ethics" or not _ethics_on():
+                        continue
+                    ccat = "movie"
+                    _is_eth = True
+                fk = fine_key(cl.get("type_name"))
+                if not fk or fk in _FINE_PARENT_NAMES:
+                    continue
+                if not self._routes.get(self._scope_key(AGG_SCOPE, fk)):
+                    continue
+                m = meta_map.setdefault(fk, {"title": fk, "cat": ccat, "sources": set()})
+                m["sources"].add(sid)
+                if _is_eth:
+                    m["ethics"] = True
+        if meta_map:
+            self._fine_meta = {
+                k: {"title": v["title"], "cat": v["cat"],
+                    "sources": len(v["sources"]),
+                    **({"ethics": True} if v.get("ethics") else {})}
+                for k, v in meta_map.items()
+            }
+
     def fine_categories(self) -> list[dict]:
         """一级细分类目录（跨源归一）：key/title/粗类/源数/估算总量，按粗类序+总量降序。"""
         with self._lock:
+            self._ensure_fine_meta_from_classes_locked()
             out = []
             for fk, m in self._fine_meta.items():
                 if fk in self._fine_dead:
@@ -1945,10 +2127,17 @@ class Catalog:
                 if not self._live_routes(AGG_SCOPE, fk):
                     continue
                 out.append({"key": fk, "title": m["title"], "cat": m["cat"],
+                            "ethics": bool(m.get("ethics")) or "伦理" in fk or "伦理" in str(m.get("title") or ""),
                             "sources": m["sources"], "total": self.total(fk)})
             order = {c: i for i, c in enumerate(CATS)}
             out.sort(key=lambda d: (order.get(d["cat"], 9), -d["total"]))
             return out
+
+    def is_ethics(self, key: str) -> bool:
+        """custom: 该细分类是否伦理片（按账号单独控制可见）。旧快照无标记时按名称兜底。"""
+        with self._lock:
+            m = self._fine_meta.get(key) or {}
+        return bool(m.get("ethics")) or "伦理" in str(key) or "伦理" in str(m.get("title") or "")
 
     def fine_title(self, key: str) -> str:
         with self._lock:
@@ -2115,6 +2304,7 @@ class Catalog:
         sk = self._scope_key(scope, cat)
         pc = self.pagecount(cat, scope)
         seen = self._seen_guids.setdefault(sk, set())
+        seen_t = self._seen_titles.setdefault(sk, set())
         dense = self._dense.setdefault(sk, [])
         # 旧版遗留的自愈：历史 state 里 `scanned` 可能被并发预取顶到末页，
         # 而 dense 只有几十/几百条。此时从 scanned+1 开始翻永远拿空页，
@@ -2144,9 +2334,13 @@ class Catalog:
                     break
                 for b in rows:
                     gid = b.get("guid")
-                    if gid in seen:
+                    tk = _dup_key(b)
+                    if gid in seen or (tk and tk in seen_t):
                         continue
-                    seen.add(gid); dense.append(b)
+                    seen.add(gid)
+                    if tk:
+                        seen_t.add(tk)
+                    dense.append(b)
                 self._scanned_page[sk] = p
             if hole_pg:
                 # 从空洞页重试（空页短缓存 EMPTY_TTL，重试多为缓存命中）；
@@ -2169,6 +2363,11 @@ class Catalog:
         self._schedule_dense_save()
         return len(dense)
 
+    def loaded_count(self, cat: str, scope: str = AGG_SCOPE) -> int:
+        """custom: 该类已加载（去重后）的条数。"""
+        with self._lock:
+            return len(self._dense.get(self._scope_key(scope, cat)) or [])
+
     async def get_window(self, cat: str, offset: int, limit: int,
                          scope: str = AGG_SCOPE) -> list[dict]:
         """按“去重后的全局偏移”取一窗 brief，自动顺序跨 CMS 页，密集无重复。"""
@@ -2187,7 +2386,9 @@ class Catalog:
         # 3.2s，预取命中后 0.02s）。目标按绝对条数去重，且不超过源站总页数，
         # 后台单飞、失败静默，不改变本页等待语义。
         try:
-            _look = offset + limit * 4
+            # custom：只领先一窗（用户授权的「预取下一窗」范围），不放大到 4 窗；
+            # 非移动端另由 app._kick_catalog_ahead 单飞预取，二者同一目标会合并。
+            _look = offset + limit * (1 + CATALOG_LOOKAHEAD_WINDOWS)
             _cap = max(limit, int(self.pagecount(cat, scope)) * PAGE_SIZE)
             self.prefetch_to(cat, min(_look, _cap), scope)
         except Exception:  # noqa: BLE001
@@ -2271,6 +2472,72 @@ class Catalog:
             _bg_task(_run())
         except Exception:
             pass
+
+    async def get_filtered_window(self, cat: str, offset: int, limit: int, pred,
+                                  scope: str = AGG_SCOPE, max_scan: int = 1500,
+                                  max_wait: float = 6.0
+                                  ) -> tuple[list[dict], bool]:
+        """custom: 按条件（如发行年份）筛选后的窗口；按需往后翻页直到凑够、扫完上限或到达时间预算。
+
+        返回 (窗口, 是否已到尽头)。只扫已去重的密集列表，最多 max_scan 条、最多等待 max_wait 秒，
+        避免旧源占页时无限翻页把前端拖超时（骨架屏无返回）。
+        """
+        offset = max(0, int(offset))
+        limit = max(1, min(int(limit), 100))
+        sk = self._scope_key(scope, cat)
+        want = offset + limit
+        deadline = time.monotonic() + max(0.5, float(max_wait))
+        while True:
+            dense = self._dense.setdefault(sk, [])
+            matched = [b for b in dense[:max_scan] if pred(b)]
+            if len(matched) >= want or len(dense) >= max_scan:
+                break
+            if time.monotonic() >= deadline:
+                break
+            before = len(dense)
+            left = max(0.5, deadline - time.monotonic())
+            try:
+                await asyncio.wait_for(
+                    self._extend_dense(scope, cat, min(max_scan, before + 100)),
+                    timeout=left)
+            except asyncio.TimeoutError:
+                matched = [b for b in (self._dense.get(sk) or [])[:max_scan] if pred(b)]
+                break
+            if len(self._dense.get(sk) or []) <= before:
+                return matched[offset:want], True
+        exhausted = len(matched) < want
+        return matched[offset:want], exhausted
+
+    def _refresh_page_bg(self, scope: str, cat: str, page: int, key) -> None:
+        """custom: 上游 1.4.6 调用了此方法却没有提供实现（公开源码缺失），首屏缓存
+        一过期 get_page 就抛 AttributeError，翻页循环把第 1 页当空洞，整个海量库
+        变空。这里补上：后台单飞重抓该页，抓到非空才覆盖缓存，失败保留旧列表。"""
+        with self._lock:
+            if key in self._inflight or key in self._bg_refreshing:
+                return
+            self._bg_refreshing.add(key)
+
+        async def work():
+            try:
+                briefs = await self._load_page(scope, cat, page)
+                if briefs:
+                    with self._lock:
+                        self._page_cache[key] = (time.time(), briefs, PAGE_TTL)
+                    if page == 1:
+                        try:
+                            await asyncio.to_thread(self._save_pages_state)
+                        except Exception:  # noqa: BLE001
+                            pass
+            except Exception:  # noqa: BLE001
+                pass
+            finally:
+                with self._lock:
+                    self._bg_refreshing.discard(key)
+        try:
+            _bg_task(work())
+        except Exception:  # noqa: BLE001
+            with self._lock:
+                self._bg_refreshing.discard(key)
 
     async def get_page(self, cat: str, page: int, scope: str = AGG_SCOPE) -> list[dict]:
         """取某作用域某大类第 page 页（1 起）的可播放 brief 列表（已入库）。"""
@@ -2509,7 +2776,8 @@ class Catalog:
             try:
                 with _os.fdopen(fd, "w", encoding="utf-8") as f:
                     f.write(_json.dumps({"updated": time.time(),
-                                         "scanned": cur},
+                                         "scanned": cur,
+                                         "coarse_mode": COARSE_MODE},
                                         ensure_ascii=False) + "\n")
                     for k, rows in snap:
                         f.write(_json.dumps([k, rows], ensure_ascii=False))
@@ -2546,11 +2814,24 @@ class Catalog:
         if not isinstance(rows, list) or not rows:
             return
         keep = [b for b in rows if isinstance(b, dict) and b.get("guid")]
+        # custom: 快照恢复时去掉跨源同名重复（按 _dup_key，缺键时按 guid）
+        _seen_k: set = set()
+        _uniq = []
+        for _b in keep:
+            _kk = _dup_key(_b) or _b.get("guid")
+            if _kk in _seen_k:
+                continue
+            _seen_k.add(_kk)
+            _uniq.append(_b)
+        keep = _uniq
         if not keep:
             return
         self._dense[k] = keep
         self._dense_count[k] = len(keep)
         self._seen_guids[k] = {b.get("guid") for b in keep}
+        if not hasattr(self, "_seen_titles"):
+            self._seen_titles = {}
+        self._seen_titles[k] = {_dup_key(b) for b in keep if _dup_key(b)}
         self._scanned_page[k] = int((scanned or {}).get(k) or 1)
         cost = sum(_brief_bytes(b) for b in keep)
         self._dense_bytes[k] = cost
@@ -2578,12 +2859,18 @@ class Catalog:
                     data = _json.loads(f.read().decode("utf-8"))
                     dense = data.get("dense") or {}
                     scanned = data.get("scanned") or {}
+                    _stale_coarse = data.get("coarse_mode") != COARSE_MODE
+                    _ck = _coarse_agg_keys(self) if _stale_coarse else set()
                     for k, rows in dense.items():
+                        if str(k) in _ck:
+                            continue   # custom: 旧「单叶子」口径的大类列表作废，按新口径重建
                         self._register_dense(str(k), rows, scanned)
                     self._trim_dense(level=2)
                     return
                 header = _json.loads(head.decode("utf-8"))
                 scanned = header.get("scanned") or {}
+                _ck = (_coarse_agg_keys(self)
+                       if header.get("coarse_mode") != COARSE_MODE else set())
                 marks: list[tuple[int, int]] = []
                 while True:
                     pos = f.tell()
@@ -2606,6 +2893,8 @@ class Catalog:
                         k, rows = _json.loads(line.decode("utf-8"))
                     except Exception:
                         continue
+                    if str(k) in _ck:
+                        continue   # custom: 旧口径大类列表作废
                     self._register_dense(str(k), rows, scanned)
         except FileNotFoundError:
             return
@@ -2664,6 +2953,44 @@ class Catalog:
                     if b.get("guid") == guid:
                         return b
         return None
+
+    def promote_first(self, cat: str, is_hot, scope: str = AGG_SCOPE) -> int:
+        """custom: 第一页时对已加载的密集列表稳定重排（之后翻页读同一份顺序，不丢不重）：
+        先按年份从新到旧（如 2026 → 2025），同一年内热门在前、再按影片得分从高到低，
+        其余保持资源站顺序。没有年份的条目排在有年份的之后。返回热门条目数。"""
+        with self._lock:
+            sk = self._scope_key(scope, cat)
+            dense = self._dense.get(sk) or []
+            if not dense:
+                return 0
+            keyed = []
+            hot_n = 0
+            for i, b in enumerate(dense):
+                try:
+                    v = is_hot(b)
+                except Exception:  # noqa: BLE001
+                    v = 0
+                sc = (1.0 if v is True else float(v or 0)) if v else 0.0
+                if sc:
+                    hot_n += 1
+                keyed.append((-_brief_year(b), -sc, -_brief_score(b), i, b))
+            keyed.sort(key=lambda x: x[:4])
+            new = [x[4] for x in keyed]
+            if new != dense:
+                self._dense[sk] = new
+            return hot_n
+
+    def hot_count(self, cat: str, is_hot, scope: str = AGG_SCOPE) -> int:
+        """custom: 已加载条目中热门的数量（纯本地，用于分类目录按热门度排序）。"""
+        with self._lock:
+            dense = list(self._dense.get(self._scope_key(scope, cat)) or [])
+        n = 0
+        for b in dense:
+            try:
+                n += 1 if is_hot(b) else 0
+            except Exception:  # noqa: BLE001
+                pass
+        return n
 
     def cached_page_briefs(self, cat: str, n: int = 8,
                            scope: str = AGG_SCOPE) -> list[dict]:
@@ -3034,6 +3361,16 @@ class Catalog:
             source = self._source_by_id(route["source_id"])
             if not source:
                 return None
+            if scope == AGG_SCOPE and cat in CATS and _coarse_latest_on():
+                # custom: 大类（海量电影/剧集/综艺/动漫）不再只取该源的一个子分类，
+                # 而是取「全站最新更新」再按本大类的全部子分类过滤，所有子类都能进列表。
+                try:
+                    got = await self._fetch_latest_for_cat(client, source, cat, page,
+                                                           timeout, fill)
+                except Exception:
+                    got = None
+                if got:
+                    return source, route, got
             try:
                 vods, pc = await _fetch_category_page(
                     client, source, route["type_id"], page, timeout=timeout,
@@ -3152,6 +3489,12 @@ class Catalog:
         _page_fill = scope == AGG_SCOPE or any(
             bool((self._source_by_id(r.get("source_id")) or {}).get("drpy"))
             for r in routes)
+        # custom: 大类前 10 页聚合时，若某个停更旧源（整页最大年份早于去年）抢先返回，
+        # 不立刻取消其他源，先暂存为 stale_fallback，等待同波/下波活跃新源返回近两年新片；
+        # 若所有源都没有新片，再返回 stale_fallback 兜底，绝不让库变空。
+        _want_fresh = (scope == AGG_SCOPE and cat in CATS and page <= 10)
+        _fresh_year = time.localtime().tm_year - 1
+        _stale_fallback = None
         async with netutil.pooled_async_client(verify=False,
                                         timeout=HTTP_TIMEOUT) as client:
             for wave in (waves or [routes]):
@@ -3169,6 +3512,12 @@ class Catalog:
                         briefs = self._briefs_from_vods(
                             vods, source, route, scope, cat)
                         if briefs:
+                            if _want_fresh:
+                                max_y = max((_brief_year(b) for b in briefs), default=0)
+                                if max_y and max_y < _fresh_year:
+                                    if _stale_fallback is None:
+                                        _stale_fallback = briefs
+                                    continue
                             store.remember_merged(
                                 [b for b in briefs if b.get("lines")],
                                 preserve_lines=True)
@@ -3178,6 +3527,11 @@ class Catalog:
                         if not t.done():
                             t.cancel()
                     await asyncio.gather(*tasks, return_exceptions=True)
+        if _stale_fallback:
+            store.remember_merged(
+                [b for b in _stale_fallback if b.get("lines")],
+                preserve_lines=True)
+            return _stale_fallback
         # 两轮都跑完仍无一条返回内容（抛异常或空列表）→ 立刻隐藏该分类卡：
         # 用户点进去只会看到空白。判死 30 分钟后自动重新探一次（_fine_dead_active），
         # 源站恢复/路由重建即可自动复活，不会永久消失。
@@ -4362,7 +4716,7 @@ def _cms_payload(text: str) -> dict | None:
         try:
             j = json.loads(text.lstrip("\ufeff"))
             if isinstance(j, dict):
-                if isinstance(j.get("list"), list):
+                if isinstance(j.get("list"), list) or isinstance(j.get("class"), list):
                     return j
                 norm = cmscompat.norm_payload(j)
                 return norm or j

@@ -12,6 +12,7 @@ cookie）。官方媒体服务用它在
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import sqlite3
 import threading
@@ -71,14 +72,14 @@ def _lookup(token: str) -> dict | None:
     try:
         act = os.path.join(d, "trimactivity.db")
         med = os.path.join(d, "trimmedia.db")
-        with _ro_connect(act) as c:
+        with contextlib.closing(_ro_connect(act)) as c:
             row = c.execute(
                 "SELECT user_guid FROM user_token WHERE token=? AND status=1 "
                 "ORDER BY update_time DESC LIMIT 1", (token,)).fetchone()
         if not row:
             return None
         ug = row["user_guid"]
-        with _ro_connect(med) as c:
+        with contextlib.closing(_ro_connect(med)) as c:
             u = c.execute(
                 "SELECT guid,username,is_admin FROM user WHERE guid=?",
                 (ug,)).fetchone()
@@ -125,7 +126,7 @@ def list_users() -> list[dict]:
     if not d:
         return []
     try:
-        with _ro_connect(os.path.join(d, "trimmedia.db")) as c:
+        with contextlib.closing(_ro_connect(os.path.join(d, "trimmedia.db"))) as c:
             rows = c.execute(
                 "SELECT guid,username,is_admin,status FROM user "
                 "WHERE guid<>'default-user-template' ORDER BY is_admin DESC, username"

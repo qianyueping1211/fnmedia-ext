@@ -185,7 +185,8 @@ class IosStreamContractTests(unittest.IsolatedAsyncioTestCase):
             with patch.object(appmod, "_build_playlist_body", new=build), \
                     patch.object(appmod, "_pick_episode", return_value=target):
                 meta = await appmod._ios_stream_playlist_meta("mg", target, request)
-                self.assertEqual(meta, {})  # pending：stream 不等待
+                # custom（移植上游 1.4.86）：stream 最多等在途清单 1.5s，首进即有时长
+                self.assertEqual(meta, {"duration": 42})
                 response = await appmod._hls_main_impl("mg", request)
                 ready_meta = await appmod._ios_stream_playlist_meta("mg", target, request)
                 await asyncio.sleep(0)
